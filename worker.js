@@ -118,12 +118,13 @@ export class OnlineCounter {
         }).catch(() => {});
       }
 
-      return new Response(JSON.stringify({
-        ok: true,
-        pendingVerify: true,
-        message: "確認メールを送信しました！10分以内にメール内のリンクをクリックして登録を完了してください。"
-      }), { headers: { "Content-Type": "application/json" } });
-    }
+   return new Response(JSON.stringify({
+     ok: true,
+     pendingVerify: true,
+     verifyUrl: verifyUrl,
+     message: "確認メールを送信しました！10分以内にメール内のリンクをクリックして登録を完了してください。"
+   }), { headers: { "Content-Type": "application/json" } });
+
 
     // 3-9B. 10分有効メール認証トークン検証API
     if (url.pathname === "/api/verify-email") {
@@ -1109,6 +1110,110 @@ export default {
     const url = new URL(request.url);
     const id = env.ONLINE_COUNTER.idFromName("global-room");
     const stub = env.ONLINE_COUNTER.get(id);
+    // ★新規仮登録（記号禁止・重複ブロック・10分有効メール認証リンク送信）
+    if (request.method === "POST" && url.pathname === "/api/register") {
+      const body = await request.json().catch(() => ({}));
+      const cleanName = String(body.username || "").trim();
+      const cleanEmail = String(body.email || "").trim().toLowerCase();
+      const rawPass = String(body.password || "");
+
+      if (body.trap && String(body.trap).trim() !== "") {
+        return new Response(JSON.stringify({ ok: false, error: "不正なアクセスを検知しました。" }), { status: 403 });
+      }
+      if (!cleanName || cleanName.length < 2 || cleanName.length > 20 || !/^[a-zA-Z0-9ぁ-んァ-ヶ一-龠々ー]+$/.test(cleanName)) {
+        return new Response(JSON.stringify({
+          ok: false,
+          error: "ユーザー名は2〜20文字の日本語・英数字のみ使用できます（@・.・,・_ などの記号やスペースは使えません）"
+        }), { status: 400, headers: { "Content-Type": "application/json" } });
+      }
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return new Response(JSON.stringify({ ok: false, error: "正しいメールアドレスを入力してください" }), { status: 400 });
+      }
+      if (rawPass.length < 6) {
+        return new Response(JSON.stringify({ ok: false, error: "パスワードは6文字以上で入力してください" }), { status: 400 });
+      }
+
+      const res = await stub.fetch(new Request("https" + "://dummy/api/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: cleanName, email: cleanEmail, password: rawPass, role: body.role || "both" })
+      }));
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        return new Response(JSON.stringify(data), { status: res.status, headers: { "Content-Type": "application/json" } });
+      }
+
+      // ★ここで確実に env.RESEND_API_KEY を使って確認メールを送信する
+      if (env && env.RESEND_API_KEY && data.verifyUrl) {
+        const mailRes = await fetch("https" + "://api." + "resend.com" + "/emails", {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${env.RESEND_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            from: "HookupStickers <noreply@hookupstickers.com>",
+            to: [cleanEmail],
+            subject: "【HookupStickers】本登録を完了してください（有効期限：10分）",
+            text: `${cleanName} 様\n\nHookupStickers への仮登録ありがとうございます。\n以下の認証リンクをクリックして、本登録を完了してください。\n\n▼ 本登録完了リンク（発行から10分間のみ有効）\n${data.verifyUrl}\n\n※10分を過ぎるとリンクは無効になりますので、その場合は最初から新規登録を行ってください。\n※このメールに心当たりがない場合は破棄してください。\n\nHookupStickers 運営`,
+          }),
+        });
+        if (!mailRes.ok) {
+          return new Response(JSON.stringify({ ok: false, error: "確認メールの送信に失敗しました。メールアドレスをご確認ください。" }), { status: 500 });
+        }
+      }
+
+      return new Response(JSON.stringify({
+        ok: true,
+        pendingVerify: true,
+        message: "確認メールを送信しました！10分以内にメール内のリンクをクリックして登録を完了してください。"
+      }), { headers: { "Content-Type": "application/json" } });
+    }
+
+    // ★認証リンククリック時の完了ページ（/verify-email）
+    if (url.pathname === "/verify-email") {
+      const token = String(url.searchParams.get("token") || "").replace(/[^a-zA-Z0-9]/g, "");
+      const verifyRes = await stub.fetch(new Request(`https` + `://dummy/api/verify-email?token=${token}`));
+      const result = await verifyRes.json().catch(() => ({ ok: false, error: "認証処理に失敗しました。" }));
+
+      const html = `<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>会員登録認証 | HookupStickers</title>
+  <style>
+    body { font-family: sans-serif; background: #fff8f0; color: #3e2723; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 16px; }
+    .box { background: #fff; border: 2px solid ${result.ok ? "#2e7d32" : "#c62828"}; border-radius: 16px; padding: 28px 22px; max-width: 440px; width: 100%; text-align: center; box-shadow: 0 4px 16px rgba(0,0,0,0.08); }
+    .btn { display: inline-block; margin-top: 18px; background: #e65100; color: #fff; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 999px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    ${result.ok ? `
+      <div style="font-size:40px;margin-bottom:8px;">✅</div>
+      <h1 style="margin:0 0 10px;font-size:20px;color:#2e7d32;">登録されました。</h1>
+      <p style="font-size:14px;line-height:1.6;"><strong>${String(result.user.username).replace(/</g, "&lt;")}</strong> 様、メールアドレスの認証が完了し、本登録が確定しました！</p>
+      <a href="/index.html" class="btn">トップページへ移動して始める →</a>
+      <script>
+        try { localStorage.setItem("site_user", ${JSON.stringify(JSON.stringify(result.user))}); } catch (e) {}
+      </script>
+    ` : `
+      <div style="font-size:40px;margin-bottom:8px;">⚠️</div>
+      <h1 style="margin:0 0 10px;font-size:18px;color:#c62828;">認証できませんでした</h1>
+      <p style="font-size:14px;line-height:1.6;">${String(result.error || "").replace(/</g, "&lt;")}</p>
+      <a href="/index.html" class="btn">トップページへ戻る</a>
+    `}
+  </div>
+</body>
+</html>`;
+      return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+
+    // ★メール認証本登録会員のログイン照合中継（POST /api/login）
+    if (request.method === "POST" && url.pathname === "/api/login") {
+      return stub.fetch(request);
+    }
 
        // ★会員登録・ログイン中継API（3重AIボット・攻撃防御付き）
     if (request.method === "POST" && url.pathname === "/api/auth") {
