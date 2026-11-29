@@ -57,72 +57,79 @@
         <textarea id="planDetail" placeholder="例：最初は余裕そうにしていたのに、時計を見て急にスタンプを連打する展開にしてほしいです！" required></textarea>
       </div>
 
-      <!-- ニックネーム（任意・ログイン中なら自動入力） -->
-      <div class="form-group">
-        <label>応募者ニックネーム<span class="badge-opt">任意</span></label>
-        <input type="text" id="planSender" placeholder="例：匿名希望 / あなたのニックネーム">
-      </div>
+          <!-- ニックネーム（任意・ログイン中なら自動入力） -->
+        <div class="form-group">
+          <label>お名前・ニックネーム<span class="badge-opt">任意</span></label>
+          <input type="text" id="planSender" placeholder="例：匿名希望 / あなたのニックネーム">
+        </div>
 
-      <!-- ★YouTubeチャンネルへのリンク -->
-      <div style="margin:14px 0 18px;text-align:center;">
-        <a href="https://www.youtube.com/@slimes00_00" target="_blank" rel="noopener" style="display:inline-block;background:#fff3e0;border:1px solid #ffcc80;color:#e65100;font-weight:bold;font-size:13px;padding:9px 18px;border-radius:20px;text-decoration:none;">
-          ▶ 動画が公開されるYouTubeチャンネルはこちら（@slimes00_00） ↗
-        </a>
-      </div>
+        <!-- 確認用メールアドレス（控え送信先） -->
+        <div class="form-group">
+          <label>確認用メールアドレス（送信内容の控え）<span class="badge-opt">任意</span></label>
+          <input type="email" id="planEmail" placeholder="example@mail.com（入力すると受付控えメールが届きます）">
+        </div>
 
-      <button type="submit" class="btn-submit" id="planSubmitBtn">この企画アイデアを応募する</button>
+        <!-- ★YouTubeチャンネルへのリンク -->
+        <div style="margin:18px 0 6px;text-align:center;">
+          <a href="https://youtube.com" target="_blank" rel="noopener" style="display:inline-block;background:#fff;border:2px solid #e65100;color:#e65100;font-weight:bold;font-size:13px;padding:10px 18px;border-radius:999px;text-decoration:none;">
+            ▶ 動画が見たい方はYouTubeチャンネルはこちら！ ↗
+          </a>
+        </div>
 
-      <!-- ★採用時のクレジット表記に関する注意書き -->
-      <p style="font-size:12px;color:#6d4c41;text-align:center;margin:12px 0 0;line-height:1.5;">
-        ※採用された場合、該当動画の説明欄に応募者の名前が記載されます。匿名の場合は空白です。
-      </p>
-    </form>
+        <button type="submit" class="btn-submit" id="planSubmitBtn">この企画アイデアを応募する</button>
 
+        <!-- ★採用時のクレジット表記に関する注意点 -->
+        <p style="font-size:12px;color:#6d4c41;text-align:center;margin:12px 0 0;line-height:1.5;">
+          ※採用された場合、紹介動画内にお名前が記載されます。無名の場合は不用です。
+        </p>
+      </form>
+    </div>
   </div>
-</div>
 
-<script>
-  // ログイン済みならニックネーム欄に自動セット
-  (function() {
-    var saved = localStorage.getItem("site_user");
-    if (saved) {
-      try {
-        var u = JSON.parse(saved);
-        if (u.username) document.getElementById("planSender").value = u.username;
-      } catch (e) {}
-    }
-  })();
-
-  document.getElementById("planRequestForm").addEventListener("submit", async function(e) {
-    e.preventDefault();
-    var btn = document.getElementById("planSubmitBtn");
-    btn.disabled = true;
-    btn.textContent = "送信中...";
-
-    try {
-      var res = await fetch("/api/plan-requests", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          theme: document.getElementById("planTheme").value.trim(),
-          target: document.getElementById("planTarget").value.trim(),
-          detail: document.getElementById("planDetail").value.trim(),
-          sender: document.getElementById("planSender").value.trim() || "匿名"
-        })
-      });
-      if (res.ok) {
-        alert("企画アイデアの応募を受け付けました！ありがとうございます！");
-        document.getElementById("planRequestForm").reset();
-      } else {
-        alert("送信に失敗しました。時間をおいて再度お試しください。");
+  <script>
+    // ログイン済みならニックネームとメールアドレスを自動セット
+    (function() {
+      var saved = localStorage.getItem("site_user");
+      if (saved) {
+        try {
+          var u = JSON.parse(saved);
+          if (u.username) document.getElementById("planSender").value = u.username;
+          if (u.email) document.getElementById("planEmail").value = u.email;
+        } catch (e) {}
       }
-    } catch (err) {
-      alert("通信エラーが発生しました。");
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "この企画アイデアを応募する";
-    }
-  });
-</script>
+    })();
+
+    document.getElementById("planRequestForm").addEventListener("submit", async function(e) {
+      e.preventDefault();
+      var btn = document.getElementById("planSubmitBtn");
+      btn.disabled = true;
+      btn.textContent = "送信中...";
+
+      try {
+        var res = await fetch("/api/plan-requests", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            theme: document.getElementById("planTheme").value.trim(),
+            target: document.getElementById("planTarget").value.trim(),
+            detail: document.getElementById("planDetail").value.trim(),
+            sender: document.getElementById("planSender").value.trim() || "匿名",
+            email: document.getElementById("planEmail").value.trim()
+          })
+        });
+        if (res.ok) {
+          alert("企画アイデアの応募を受け付けました！ありがとうございます！（メールアドレスを入力された場合は受付控えメールをお送りしました）");
+          document.getElementById("planRequestForm").reset();
+        } else {
+          alert("送信に失敗しました。時間をおいて再度お試しください。");
+        }
+      } catch (err) {
+        alert("通信エラーが発生しました。");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "この企画アイデアを応募する";
+      }
+    });
+  </script>
 </body>
 </html>
