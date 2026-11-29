@@ -132,6 +132,13 @@
       statusEl.textContent = '';
       return;
     }
+      if (!/^[a-zA-Z0-9ぁ-んァ-ヶ一-龠々ー]+$/.test(val)) {
+        statusEl.textContent = '❌ 記号不可';
+        statusEl.style.color = '#d32f2f';
+        return;
+      }
+
+    
     statusEl.textContent = '⏳確認中';
     statusEl.style.color = '#888';
 
