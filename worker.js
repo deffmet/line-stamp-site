@@ -196,6 +196,97 @@ export class OnlineCounter {
         headers: { "Content-Type": "application/json" },
       });
     }
+    // 3-9D. パスワード再設定トークン発行API（POST /api/forgot-password-token）
+    if (request.method === "POST" && url.pathname === "/api/forgot-password-token") {
+      const body = await request.json().catch(() => ({}));
+      const cleanEmail = String(body.email || "").trim().toLowerCase();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return new Response(JSON.stringify({ ok: false, error: "正しいメールアドレスを入力してください。" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      const users = (await this.state.storage.get("users")) || [];
+      const targetUser = users.find((u) => String(u.email || "").toLowerCase() === cleanEmail);
+      if (!targetUser) {
+        // セキュリティ上、未登録でもフロント側には送信完了として扱うためのフラグを返す
+        return new Response(JSON.stringify({ ok: true, notFound: true }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      const token = crypto.randomUUID().replace(/-/g, "");
+      const expiresAt = Date.now() + 10 * 60 * 1000;
+      await this.state.storage.put("pwd_reset_" + token, {
+        token,
+        expiresAt,
+        uid: targetUser.uid,
+        email: targetUser.email,
+        username: targetUser.username,
+      });
+
+      const resetUrl = "https" + "://hookupstickers.com" + "/reset-password?token=" + token;
+      return new Response(JSON.stringify({
+        ok: true,
+        resetUrl: resetUrl,
+        username: targetUser.username,
+        email: targetUser.email,
+      }), { headers: { "Content-Type": "application/json" } });
+    }
+
+    // 3-9E. パスワード再設定実行API（POST /api/reset-password）
+    if (request.method === "POST" && url.pathname === "/api/reset-password") {
+      const body = await request.json().catch(() => ({}));
+      const token = String(body.token || "").replace(/[^a-zA-Z0-9]/g, "");
+      const newPass = String(body.newPassword || "");
+
+      if (!token) {
+        return new Response(JSON.stringify({ ok: false, error: "無効な再設定リンクです。" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (newPass.length < 6) {
+        return new Response(JSON.stringify({ ok: false, error: "新しいパスワードは6文字以上で入力してください。" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      const resetData = await this.state.storage.get("pwd_reset_" + token);
+      if (!resetData) {
+        return new Response(JSON.stringify({ ok: false, error: "この再設定リンクはすでに使用済みか、無効です。" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (Date.now() > Number(resetData.expiresAt || 0)) {
+        await this.state.storage.delete("pwd_reset_" + token);
+        return new Response(JSON.stringify({ ok: false, error: "再設定リンクの有効期限（10分）が切れました。もう一度最初からやり直してください。" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      let users = (await this.state.storage.get("users")) || [];
+      const idx = users.findIndex((u) => String(u.email || "").toLowerCase() === String(resetData.email || "").toLowerCase());
+      if (idx === -1) {
+        await this.state.storage.delete("pwd_reset_" + token);
+        return new Response(JSON.stringify({ ok: false, error: "該当する会員データが見つかりません。" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      users[idx].password = newPass;
+      await this.state.storage.put("users", users);
+      await this.state.storage.delete("pwd_reset_" + token);
+
+      return new Response(JSON.stringify({ ok: true, username: users[idx].username }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
 
     // 4. 管理者用：会員一覧の取得（GET /api/users）
     if (request.method === "GET" && url.pathname === "/api/users") {
@@ -1340,6 +1431,124 @@ export default {
     // ★メール認証本登録会員のログイン照合中継（POST /api/login）
     if (request.method === "POST" && url.pathname === "/api/login") {
       return stub.fetch(request);
+    }
+    // ★パスワード再設定メール送信（POST /api/forgot-password）
+    if (request.method === "POST" && url.pathname === "/api/forgot-password") {
+      const body = await request.json().catch(() => ({}));
+      const cleanEmail = String(body.email || "").trim().toLowerCase();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return new Response(JSON.stringify({ ok: false, error: "正しいメールアドレスを入力してください。" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      const tokenRes = await stub.fetch(new Request("https" + "://dummy/api/forgot-password-token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: cleanEmail }),
+      }));
+      const tokenData = await tokenRes.json().catch(() => ({ ok: false }));
+
+      if (tokenData && tokenData.ok && !tokenData.notFound && tokenData.resetUrl && env && env.RESEND_API_KEY) {
+        await fetch("https" + "://api." + "resend.com" + "/emails", {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${env.RESEND_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            from: "HookupStickers <noreply@hookupstickers.com>",
+            to: [cleanEmail],
+            subject: "【HookupStickers】パスワード再設定のご案内（有効期限：10分）",
+            text: `${tokenData.username || "会員"} 様\n\nHookupStickers のパスワード再設定リクエストを受け付けました。\n以下のリンクをクリックして、新しいパスワードを設定してください。\n\n▼ パスワード再設定ページ（発行から10分間のみ有効）\n${tokenData.resetUrl}\n\n※10分を過ぎるとリンクは無効になりますので、その場合はログイン画面より再度お手続きください。\n※このメールに心当たりがない場合は破棄してください（パスワードは変更されません）。\n\nHookupStickers 運営`,
+          }),
+        }).catch(() => {});
+      }
+
+      return new Response(JSON.stringify({
+        ok: true,
+        message: "ご入力いただいたメールアドレスが登録されている場合、パスワード再設定用のリンク（10分間有効）を送信しました。"
+      }), { headers: { "Content-Type": "application/json" } });
+    }
+
+    // ★パスワード再設定ページ表示＆送信中継（/reset-password および POST /api/reset-password）
+    if (request.method === "POST" && url.pathname === "/api/reset-password") {
+      return stub.fetch(request);
+    }
+
+    if (url.pathname === "/reset-password") {
+      const token = String(url.searchParams.get("token") || "").replace(/[^a-zA-Z0-9]/g, "");
+      const html = `<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>パスワードの再設定 | HookupStickers</title>
+  <style>
+    body { font-family: sans-serif; background: #fff8f0; color: #3e2723; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 16px; box-sizing: border-box; }
+    .box { background: #fff; border: 2px solid #ffcc80; border-radius: 16px; padding: 28px 22px; max-width: 420px; width: 100%; box-shadow: 0 4px 16px rgba(0,0,0,0.08); }
+    h1 { margin: 0 0 10px; font-size: 20px; color: #e65100; text-align: center; }
+    p { font-size: 13px; line-height: 1.6; color: #5d4037; margin-bottom: 16px; }
+    label { display: block; font-size: 13px; font-weight: bold; margin-bottom: 6px; }
+    input { width: 100%; padding: 11px; border: 1.5px solid #d7ccc8; border-radius: 8px; font-size: 15px; box-sizing: border-box; margin-bottom: 14px; }
+    button { width: 100%; padding: 12px; background: #e65100; color: #fff; border: none; border-radius: 999px; font-size: 15px; font-weight: bold; cursor: pointer; }
+    button:disabled { background: #bcaaa4; }
+    .msg { display: none; margin-top: 14px; padding: 12px; border-radius: 8px; font-size: 13px; font-weight: bold; line-height: 1.5; text-align: center; }
+    .back-link { display: block; text-align: center; margin-top: 16px; font-size: 13px; color: #e65100; font-weight: bold; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>🔑 パスワードの再設定</h1>
+    <p>新しいパスワード（6文字以上）を入力して「パスワードを変更する」を押してください。</p>
+    <div id="form-area">
+      <label>新しいパスワード（6文字以上）</label>
+      <input type="password" id="new-pass" placeholder="6文字以上の半角英数字など">
+      <label>新しいパスワード（確認用）</label>
+      <input type="password" id="new-pass-confirm" placeholder="もう一度入力してください">
+      <button type="button" id="reset-btn" onclick="submitReset()">パスワードを変更する</button>
+    </div>
+    <div id="status-msg" class="msg"></div>
+    <a href="/login.html" class="back-link">← ログイン画面へ戻る</a>
+  </div>
+  <script>
+    async function submitReset() {
+      var p1 = document.getElementById('new-pass').value;
+      var p2 = document.getElementById('new-pass-confirm').value;
+      var btn = document.getElementById('reset-btn');
+      var msg = document.getElementById('status-msg');
+      function show(text, ok) {
+        msg.style.display = 'block';
+        msg.style.background = ok ? '#e8f5e9' : '#ffebee';
+        msg.style.color = ok ? '#2e7d32' : '#c62828';
+        msg.style.border = ok ? '1px solid #a5d6a7' : '1px solid #ef9a9a';
+        msg.textContent = text;
+      }
+      if (p1.length < 6) return show('新しいパスワードは6文字以上で入力してください。', false);
+      if (p1 !== p2) return show('確認用パスワードが一致していません。', false);
+      btn.disabled = true;
+      btn.textContent = '変更中...';
+      try {
+        var res = await fetch('/api/reset-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: ${JSON.stringify(token)}, newPassword: p1 })
+        });
+        var data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '変更に失敗しました');
+        document.getElementById('form-area').style.display = 'none';
+        show('✅ パスワードの再設定が完了しました！下のリンクより新しいパスワードでログインしてください。', true);
+      } catch (e) {
+        show('⚠️ ' + (e.message || 'エラーが発生しました'), false);
+        btn.disabled = false;
+        btn.textContent = 'パスワードを変更する';
+      }
+    }
+  </script>
+</body>
+</html>`;
+      return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
     }
 
     // ★ユーザー名リアルタイム重複・記号チェック（GET /api/check-username）
