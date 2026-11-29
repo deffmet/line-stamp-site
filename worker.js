@@ -43,156 +43,24 @@ export class OnlineCounter {
       });
     }
 
-
-    // 3-9. 新規仮登録（名前の記号禁止・重複チェック・10分有効メール認証リンク送信）
-     if (request.method === "POST" && (url.pathname === "/api/register" || url.pathname === "/api/save-user")) {
-      const body = await request.json().catch(() => ({}));
-      const cleanName = String(body.username || "").trim();
-      const cleanEmail = String(body.email || "").trim().toLowerCase();
-      const rawPass = String(body.password || "");
-
-      // 1. 記号禁止チェック（ひらがな・カタカナ・漢字・全角/半角英数字のみ許可、@＠.,_等の記号・空白はすべて禁止）
-      if (!cleanName || cleanName.length < 2 || cleanName.length > 20 || !/^[a-zA-Z0-9ぁ-んァ-ヶ一-龠々ー]+$/.test(cleanName)) {
-        return new Response(JSON.stringify({
-          ok: false,
-          error: "ユーザー名は2〜20文字の日本語・英数字のみ使用できます（@・.・,・_ などの記号やスペースは使えません）"
-        }), { status: 400, headers: { "Content-Type": "application/json" } });
-      }
-
-      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-        return new Response(JSON.stringify({ ok: false, error: "正しいメールアドレスを入力してください" }), {
-          status: 400,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (rawPass.length < 4) {
-        return new Response(JSON.stringify({ ok: false, error: "パスワードは4文字以上で入力してください" }), {
-          status: 400,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-
-      // 2. 本登録済み会員との重複チェック（大文字・小文字も区別せず完全ブロック）
+    // 3. 会員情報の保存（POST /api/save-user）
+    if (request.method === "POST" && url.pathname === "/api/save-user") {
+      const data = await request.json();
       const users = (await this.state.storage.get("users")) || [];
-      if (users.some((u) => String(u.username || "").toLowerCase() === cleanName.toLowerCase())) {
-        return new Response(JSON.stringify({ ok: false, error: "このユーザー名はすでに使用されています。別の名前にしてください" }), {
-          status: 400,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (users.some((u) => String(u.email || "").toLowerCase() === cleanEmail)) {
-        return new Response(JSON.stringify({ ok: false, error: "このメールアドレスはすでに登録されています" }), {
-          status: 400,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-
-      // 3. 10分間有効の仮登録トークンを保存して認証メールを送信
-      const token = crypto.randomUUID().replace(/-/g, "");
-      const expiresAt = Date.now() + 10 * 60 * 1000;
-      await this.state.storage.put("pending_reg_" + token, {
-        token,
-        expiresAt,
-        username: cleanName,
-        email: cleanEmail,
-        password: rawPass,
-        role: String(body.role || "both"),
+      const filtered = users.filter((u) => u.uid !== data.uid);
+      filtered.unshift({
+        uid: data.uid,
+        date: new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }),
+        username: String(data.username || "").slice(0, 50),
+        role: String(data.role || ""),
+        email: String(data.email || "").slice(0, 100),
       });
-
-       
-      const verifyUrl = "https" + "://hookupstickers.com" + "/verify-email?token=" + token;
-      if (this.env && this.env.RESEND_API_KEY) {
-      await fetch("https" + "://api." + "resend.com" + "/emails", {
-
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${this.env.RESEND_API_KEY}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            from: "HookupStickers <noreply@hookupstickers.com>",
-            to: [cleanEmail],
-            subject: "【HookupStickers】本登録を完了してください（有効期限：10分）",
-            text: `${cleanName} 様\n\nHookupStickers への仮登録ありがとうございます。\n以下の認証リンクをクリックして、本登録を完了してください。\n\n▼ 本登録完了リンク（発行から10分間のみ有効）\n${verifyUrl}\n\n※10分を過ぎるとリンクは無効になりますので、その場合は最初から新規登録を行ってください。\n※このメールに心当たりがない場合は破棄してください。\n\nHookupStickers 運営`,
-          }),
-        }).catch(() => {});
-      }
-
-   return new Response(JSON.stringify({
-     ok: true,
-     pendingVerify: true,
-     verifyUrl: verifyUrl,
-     message: "確認メールを送信しました！10分以内にメール内のリンクをクリックして登録を完了してください。"
-   }), { headers: { "Content-Type": "application/json" } });
-
-
-  // 3-9B. 10分有効メール認証トークン検証API（POST /api/verify-email）
-  if (request.method === "POST" && url.pathname === "/api/verify-email") {
-    const body = await request.json().catch(() => ({}));
-    const token = String(body.token || "").replace(/[^a-zA-Z0-9]/g, "");
-    if (!token) {
-      return new Response(JSON.stringify({ ok: false, error: "無効な認証リンクです。" }), { status: 400, headers: { "Content-Type": "application/json" } });
-    }
-    const pending = await this.state.storage.get("pending_reg_" + token);
-    if (!pending) {
-      return new Response(JSON.stringify({ ok: false, error: "この認証リンクはすでに使用済みか、有効期限が切れています。" }), { status: 400, headers: { "Content-Type": "application/json" } });
-    }
-    if (Date.now() > Number(pending.expiresAt || 0)) {
-      await this.state.storage.delete("pending_reg_" + token);
-      return new Response(JSON.stringify({ ok: false, error: "認証リンクの有効期限（10分）が切れました。最初から新規登録をやり直してください。" }), { status: 400, headers: { "Content-Type": "application/json" } });
-    }
-
-    let users = (await this.state.storage.get("users")) || [];
-    if (users.some((u) => String(u.username || "").toLowerCase() === pending.username.toLowerCase())) {
-      await this.state.storage.delete("pending_reg_" + token);
-      return new Response(JSON.stringify({ ok: false, error: "タッチの差で同じユーザー名が登録されました。別の名前で再登録してください。" }), { status: 400, headers: { "Content-Type": "application/json" } });
-    }
-    if (users.some((u) => String(u.email || "").toLowerCase() === pending.email.toLowerCase())) {
-      await this.state.storage.delete("pending_reg_" + token);
-      return new Response(JSON.stringify({ ok: false, error: "このメールアドレスはすでに本登録済みです。" }), { status: 400, headers: { "Content-Type": "application/json" } });
-    }
-
-    const newUser = {
-      uid: "U" + Date.now(),
-      username: pending.username,
-      email: pending.email,
-      password: pending.password,
-      role: pending.role || "both",
-      createdAt: new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }),
-    };
-    users.unshift(newUser);
-    await this.state.storage.put("users", users);
-    await this.state.storage.delete("pending_reg_" + token);
-
-    const safeUser = { uid: newUser.uid, username: newUser.username, email: newUser.email, role: newUser.role };
-    return new Response(JSON.stringify({ ok: true, user: safeUser }), {
-      headers: { "Content-Type": "application/json" },
-    });
-  }
-
-
-    // 3-9C. メール認証本登録会員のログイン照合API（POST /api/login）
-    if (request.method === "POST" && url.pathname === "/api/login") {
-      const body = await request.json().catch(() => ({}));
-      const cleanEmail = String(body.email || "").trim().toLowerCase();
-      const rawPass = String(body.password || "");
-      const storedUsers = (await this.state.storage.get("users")) || [];
-      const matched = storedUsers.find(
-        (u) => String(u.email || "").toLowerCase() === cleanEmail && u.password === rawPass
-      );
-      if (matched) {
-        return new Response(JSON.stringify({
-          ok: true,
-          user: { uid: matched.uid, username: matched.username, email: matched.email, role: matched.role }
-        }), { headers: { "Content-Type": "application/json" } });
-      }
-      return new Response(JSON.stringify({ ok: false, notLocal: true }), {
-        status: 404,
+      await this.state.storage.put("users", filtered.slice(0, 1000));
+      return new Response(JSON.stringify({ ok: true }), {
         headers: { "Content-Type": "application/json" },
       });
     }
 
-    
     // 4. 管理者用：会員一覧の取得（GET /api/users）
     if (request.method === "GET" && url.pathname === "/api/users") {
       if (url.searchParams.get("key") !== ADMIN_KEY) {
@@ -539,29 +407,20 @@ export class OnlineCounter {
              await recordSaleEntry(target);
            }
          }
-            } else if (body.status === "payment_pending") {
+ else if (body.status === "payment_pending") {
               target.status = "payment_pending";
-              const payLink = STRIPE_PLAN_URLS[String(target.limit || "1000")] || "";
-              target.stripeUrl = payLink;
-              const feeYen = Math.round(Number(target.limit || 1000) * 0.1);
-              const adPageUrl = "https" + "://hookupstickers.com" + "/short_ad.html";
-              if (target.email && this.env && this.env.RESEND_API_KEY) {
-                await fetch("https" + "://api." + "resend.com" + "/emails", {
-                  method: "POST",
-                  headers: {
-                    "Authorization": `Bearer ${this.env.RESEND_API_KEY}`,
-                    "Content-Type": "application/json",
-                  },
-                  body: JSON.stringify({
-                    from: "HookupStickers <noreply@hookupstickers.com>",
-                    to: [target.email],
-                    subject: "【HookupStickers】ショート動画の審査を通過しました（お支払い手続きのご案内）",
-                    text: `${target.username} 様\n\nいつも HookupStickers をご利用いただきありがとうございます。\nご申請いただいたショート動画の審査が完了し、承認されました。\n\n■ 動画タイトル：${target.title}\n■ プラン：上限 ${Number(target.limit || 1000).toLocaleString()}クリックまで（${feeYen.toLocaleString()}円・税込）\n■ 申請ID：${target.id}\n\n下記ページより決済を完了いただくと、自動的にトップページ掲載（または予約待ち）へ反映されます。\n\n▼ 会員専用・掲載管理ページ\n${adPageUrl}\n${payLink ? `\n▼ 直接お支払いリンク（Stripe）\n${payLink}?prefilled_email=${encodeURIComponent(target.email)}\n` : ""}\n※お支払いが完了するまで掲載は開始されませんのでご注意ください。\n\nHookupStickers 運営`,
-                  }),
-                }).catch(() => {});
-              }
+              target.stripeUrl = STRIPE_PLAN_URLS[String(target.limit || "1000")] || "";
+      
+            }else {
+              target.status = "rejected";
+              target.rejectReason = String(body.reason || "").slice(0, 200);
             }
-
+            target.reviewedAt = new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
+            await this.state.storage.put("short_ads", list);
+            await syncShortAdQueue();
+          }
+          return new Response(JSON.stringify({ ok: true }), { headers: { "Content-Type": "application/json" } });
+        }
 
 
 
@@ -617,7 +476,7 @@ export class OnlineCounter {
         return new Response(JSON.stringify({ ok: true, item: newItem }), { headers: { "Content-Type": "application/json" } });
       }
     }
-    }
+
 
     // 4-5. 企画依頼アイデアの保存・取得・削除（/api/plan-requests）
     if (url.pathname === "/api/plan-requests") {
@@ -630,39 +489,15 @@ export class OnlineCounter {
           await this.state.storage.put("plan_requests", list);
           return new Response(JSON.stringify({ ok: true }), { headers: { "Content-Type": "application/json" } });
         }
-        const senderName = String(body.sender || body.name || "匿名").slice(0, 50);
-        const themeText = String(body.theme || body.title || "").slice(0, 120);
-        const targetText = String(body.target || "").slice(0, 150);
-        const detailText = String(body.detail || body.message || "").slice(0, 1500);
-        const reqEmail = String(body.email || "").trim().slice(0, 120);
-
         list.unshift({
           id: Date.now(),
           date: new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }),
-          theme: themeText,
-          target: targetText,
-          detail: detailText,
-          sender: senderName,
-          email: reqEmail,
+          theme: String(body.theme || "").slice(0, 120),
+          target: String(body.target || "").slice(0, 150),
+          detail: String(body.detail || "").slice(0, 1500),
+          sender: String(body.sender || "匿名").slice(0, 50),
         });
         await this.state.storage.put("plan_requests", list.slice(0, 300));
-
-        if (reqEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(reqEmail) && this.env && this.env.RESEND_API_KEY) {
-          await fetch("https" + "://api." + "resend.com" + "/emails", {
-            method: "POST",
-            headers: {
-              "Authorization": `Bearer ${this.env.RESEND_API_KEY}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              from: "HookupStickers <noreply@hookupstickers.com>",
-              to: [reqEmail],
-              subject: "【HookupStickers】企画依頼を受け付けました（送信内容の控え）",
-              text: `${senderName} 様\n\nHookupStickers へ企画アイデア・ご依頼をお送りいただきありがとうございます。\n以下の内容で受け付けました（送信内容の控え）。\n\n■ お名前：${senderName}\n■ 企画テーマ：${themeText}\n■ 希望スタンプ・対象：${targetText}\n■ 企画詳細：\n${detailText}\n\n※いただいたアイデアは今後の動画制作の参考にさせていただきます。\n※このメールは送信専用アドレスから自動送信されています。\n\nHookupStickers 運営`,
-            }),
-          }).catch(() => {});
-        }
-
         return new Response(JSON.stringify({ ok: true }), { headers: { "Content-Type": "application/json" } });
       }
       if (request.method === "GET") {
@@ -671,7 +506,6 @@ export class OnlineCounter {
         return new Response(JSON.stringify(list), { headers: { "Content-Type": "application/json" } });
       }
     }
-
          // 4-6. 会員イラスト投稿・編集・削除・検索・乱数キャッシュAPI（完全軽量インデックス＆個別キー分散保存）
     // 4-6. 会員イラスト投稿・編集・削除・検索・乱数キャッシュAPI
     if (
@@ -1090,9 +924,7 @@ export class OnlineCounter {
       this.broadcastCount();
     });
 
-      
     return new Response(null, { status: 101, webSocket: client });
-    }
   }
 
   broadcastCount() {
@@ -1108,153 +940,11 @@ export class OnlineCounter {
 }
 
 export default {
-
-
   async fetch(request, env, ctx) {
 
     const url = new URL(request.url);
     const id = env.ONLINE_COUNTER.idFromName("global-room");
     const stub = env.ONLINE_COUNTER.get(id);
-    // ★新規仮登録（記号禁止・重複ブロック・10分有効メール認証リンク送信）
-    if (request.method === "POST" && url.pathname === "/api/register") {
-      const body = await request.json().catch(() => ({}));
-      const cleanName = String(body.username || "").trim();
-      const cleanEmail = String(body.email || "").trim().toLowerCase();
-      const rawPass = String(body.password || "");
-
-      if (body.trap && String(body.trap).trim() !== "") {
-        return new Response(JSON.stringify({ ok: false, error: "不正なアクセスを検知しました。" }), { status: 403 });
-      }
-      if (!cleanName || cleanName.length < 2 || cleanName.length > 20 || !/^[a-zA-Z0-9ぁ-んァ-ヶ一-龠々ー]+$/.test(cleanName)) {
-        return new Response(JSON.stringify({
-          ok: false,
-          error: "ユーザー名は2〜20文字の日本語・英数字のみ使用できます（@・.・,・_ などの記号やスペースは使えません）"
-        }), { status: 400, headers: { "Content-Type": "application/json" } });
-      }
-      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-        return new Response(JSON.stringify({ ok: false, error: "正しいメールアドレスを入力してください" }), { status: 400 });
-      }
-      if (rawPass.length < 6) {
-        return new Response(JSON.stringify({ ok: false, error: "パスワードは6文字以上で入力してください" }), { status: 400 });
-      }
-
-      const res = await stub.fetch(new Request("https" + "://dummy/api/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: cleanName, email: cleanEmail, password: rawPass, role: body.role || "both" })
-      }));
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        return new Response(JSON.stringify(data), { status: res.status, headers: { "Content-Type": "application/json" } });
-      }
-
-      // ★ここで確実に env.RESEND_API_KEY を使って確認メールを送信する
-      if (env && env.RESEND_API_KEY && data.verifyUrl) {
-        const mailRes = await fetch("https" + "://api." + "resend.com" + "/emails", {
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${env.RESEND_API_KEY}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            from: "HookupStickers <noreply@hookupstickers.com>",
-            to: [cleanEmail],
-            subject: "【HookupStickers】本登録を完了してください（有効期限：10分）",
-            text: `${cleanName} 様\n\nHookupStickers への仮登録ありがとうございます。\n以下の認証リンクをクリックして、本登録を完了してください。\n\n▼ 本登録完了リンク（発行から10分間のみ有効）\n${data.verifyUrl}\n\n※10分を過ぎるとリンクは無効になりますので、その場合は最初から新規登録を行ってください。\n※このメールに心当たりがない場合は破棄してください。\n\nHookupStickers 運営`,
-          }),
-        });
-        if (!mailRes.ok) {
-          return new Response(JSON.stringify({ ok: false, error: "確認メールの送信に失敗しました。メールアドレスをご確認ください。" }), { status: 500 });
-        }
-      }
-
-      return new Response(JSON.stringify({
-        ok: true,
-        pendingVerify: true,
-        message: "確認メールを送信しました！10分以内にメール内のリンクをクリックして登録を完了してください。"
-      }), { headers: { "Content-Type": "application/json" } });
-    }
-
-
-  // ★ユーザー名リアルタイム重複チェックAPI（GET /api/check-username）
-  if (request.method === "GET" && url.pathname === "/api/check-username") {
-    const checkName = String(url.searchParams.get("name") || "").trim().toLowerCase();
-    if (!checkName || !/^[a-zA-Z0-9ぁ-んァ-ヶ一-龠々ー]+$/.test(checkName)) {
-      return new Response(JSON.stringify({ available: false }), { headers: { "Content-Type": "application/json" } });
-    }
-    const uRes = await stub.fetch(new Request("https" + "://dummy/api/users?key=" + ADMIN_KEY));
-    const uList = await uRes.json().catch(() => []);
-    const exists = Array.isArray(uList) && uList.some((u) => String(u.username || "").toLowerCase() === checkName);
-    return new Response(JSON.stringify({ available: !exists }), { headers: { "Content-Type": "application/json" } });
-  }
-
-
-    
-    // ★認証リンククリック時の完了ページ（/verify-email）
-    if (url.pathname === "/verify-email") {
-      const token = String(url.searchParams.get("token") || "").replace(/[^a-zA-Z0-9]/g, "");
-      let result = { ok: false, error: "認証処理に失敗しました。" };
-      try {
-        // GET と POST のどちらで定義されていても確実に通るようにまず POST を試し、404/素通りなら GET を呼ぶ
-        let verifyRes = await stub.fetch(new Request("https" + "://dummy/api/verify-email?token=" + token, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: token })
-        }));
-        if (!verifyRes.ok && verifyRes.status !== 400) {
-          verifyRes = await stub.fetch(new Request("https" + "://dummy/api/verify-email?token=" + token));
-        }
-        const txt = await verifyRes.text();
-        result = JSON.parse(txt);
-      } catch (e) {
-        result = { ok: false, error: "認証データ読み込みエラー：" + (e && e.message ? e.message : "") };
-      }
-
-      const isOk = Boolean(result && result.ok && result.user);
-      const safeName = isOk ? String(result.user.username || "").replace(/</g, "&lt;") : "";
-      const safeUserJson = isOk ? JSON.stringify(JSON.stringify(result.user)) : '""';
-      const safeErr = String((result && result.error) || "認証リンクが無効または期限切れです。").replace(/</g, "&lt;");
-
-      const html = `<!DOCTYPE html>
-<html lang="ja">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>会員登録認証 | HookupStickers</title>
-  <style>
-    body { font-family: sans-serif; background: #fff8f0; color: #3e2723; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 16px; }
-    .box { background: #fff; border: 2px solid ${isOk ? "#2e7d32" : "#c62828"}; border-radius: 16px; padding: 28px 22px; max-width: 440px; width: 100%; text-align: center; box-shadow: 0 4px 16px rgba(0,0,0,0.08); }
-    .btn { display: inline-block; margin-top: 18px; background: #e65100; color: #fff; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 999px; font-size: 14px; }
-  </style>
-</head>
-<body>
-  <div class="box">
-    ${isOk ? `
-      <div style="font-size:40px;margin-bottom:8px;">✅</div>
-      <h1 style="margin:0 0 10px;font-size:20px;color:#2e7d32;">登録されました。</h1>
-      <p style="font-size:14px;line-height:1.6;"><strong>${safeName}</strong> 様、メールアドレスの認証が完了し、本登録が確定しました！</p>
-      <a href="/index.html" class="btn">トップページへ移動して始める →</a>
-      <script>
-        try { localStorage.setItem("site_user", ${safeUserJson}); } catch (e) {}
-      </script>
-    ` : `
-      <div style="font-size:40px;margin-bottom:8px;">⚠️</div>
-      <h1 style="margin:0 0 10px;font-size:18px;color:#c62828;">認証できませんでした</h1>
-      <p style="font-size:14px;line-height:1.6;">${safeErr}</p>
-      <a href="/index.html" class="btn">トップページへ戻る</a>
-    `}
-  </div>
-</body>
-</html>`;
-      return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
-    }
-
-
-
-    // ★メール認証本登録会員のログイン照合中継（POST /api/login）
-    if (request.method === "POST" && url.pathname === "/api/login") {
-      return stub.fetch(request);
-    }
 
        // ★会員登録・ログイン中継API（3重AIボット・攻撃防御付き）
     if (request.method === "POST" && url.pathname === "/api/auth") {
@@ -1543,6 +1233,169 @@ export default {
 
 
 
+
+
+
+    // ★新設：年別・月別 売上管理ページ（/admin-sales）
+    // ★新設：年別・月別 売上管理ページ（/admin-sales）
+    if (url.pathname === "/admin-sales") {
+      if (url.searchParams.get("key") !== ADMIN_KEY) {
+        return new Response("アクセス権限がありません（パスワードが違います）", {
+          status: 401,
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+        });
+      }
+      let safeSales = [];
+      try {
+        const res = await stub.fetch(new Request(`https://dummy/api/sales-ledger?key=${ADMIN_KEY}`));
+        const data = await res.json();
+        if (Array.isArray(data)) safeSales = data;
+      } catch (e) {}
+
+      const salesHtml = `<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>年別・月別 売上管理台帳 | HookupStickers</title>
+  <style>
+    body { font-family: sans-serif; background: #fff8f0; color: #3e2723; margin: 0; padding: 16px; }
+    .wrap { max-width: 820px; margin: 0 auto; }
+    .top-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .back-btn { background: #5d4037; color: #fff; text-decoration: none; padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: bold; }
+    .year-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    .year-btn { border: 2px solid #2e7d32; background: #fff; color: #2e7d32; font-weight: bold; padding: 8px 16px; border-radius: 999px; cursor: pointer; font-size: 14px; }
+    .year-btn.active { background: #2e7d32; color: #fff; }
+    .summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 20px; }
+    .card { background: #fff; border: 2px solid #c8e6c9; border-radius: 12px; padding: 14px; }
+    .card-label { font-size: 12px; color: #555; margin-bottom: 4px; }
+    .card-val { font-size: 22px; font-weight: bold; color: #1b5e20; }
+    table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; margin-bottom: 24px; font-size: 13px; }
+    th, td { border: 1px solid #e0e0e0; padding: 10px 8px; text-align: right; }
+    th { background: #e8f5e9; color: #1b5e20; text-align: center; }
+    td:first-child, th:first-child { text-align: center; }
+    .csv-btn { background: #1565c0; color: #fff; border: none; padding: 8px 14px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top-bar">
+      <h1 style="margin:0;font-size:20px;color:#1b5e20;">📊 年別・月別 売上管理台帳（1年刻み集計）</h1>
+      <a href="/admin?key=${ADMIN_KEY}" class="back-btn">← 管理者トップへ戻る</a>
+    </div>
+
+    <div class="year-tabs" id="yearTabs"></div>
+    <div class="summary-grid" id="yearSummary"></div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <h2 style="margin:0;font-size:16px;color:#2e7d32;" id="monthTableTitle">📅 月別売上内訳（1月〜12月）</h2>
+      <button type="button" class="csv-btn" onclick="downloadYearCsv()">⬇️ この年のCSVをダウンロード</button>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>月</th>
+          <th>決済件数</th>
+          <th>総売上（税込）</th>
+          <th>Stripe手数料目安(3.6%)</th>
+          <th>手取り見込額</th>
+        </tr>
+      </thead>
+      <tbody id="monthTableBody"></tbody>
+    </table>
+
+    <h2 style="margin:0 0 8px;font-size:16px;color:#3e2723;" id="detailTableTitle">🧾 決済完了明細一覧</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>決済日時</th>
+          <th>会員名 / ID</th>
+          <th>プラン</th>
+          <th>売上金額</th>
+          <th>手取り目安</th>
+        </tr>
+      </thead>
+      <tbody id="detailTableBody"></tbody>
+    </table>
+  </div>
+
+  <script>
+    const ALL_SALES = ${JSON.stringify(safeSales).replace(/</g, "\\u003c")};
+    const currentYear = new Date().getFullYear();
+    const yearSet = new Set([currentYear]);
+    ALL_SALES.forEach(s => { if (s && s.year) yearSet.add(Number(s.year)); });
+    const years = Array.from(yearSet).sort((a, b) => b - a);
+    let selectedYear = years.at(0) || currentYear;
+
+    function renderSalesPage(yr) {
+      selectedYear = yr;
+      const tabsEl = document.getElementById("yearTabs");
+      tabsEl.innerHTML = years.map(y =>
+        '<button type="button" class="year-btn ' + (y === yr ? 'active' : '') + '" onclick="renderSalesPage(' + y + ')">' + y + '年（1月〜12月）</button>'
+      ).join("");
+
+      const yrSales = ALL_SALES.filter(s => s && Number(s.year) === yr);
+      const totalAmt = yrSales.reduce((a, b) => a + Number(b.amount || 0), 0);
+      const totalFee = yrSales.reduce((a, b) => a + Number(b.stripeFee || 0), 0);
+      const totalNet = yrSales.reduce((a, b) => a + Number(b.netAmount || 0), 0);
+
+      document.getElementById("yearSummary").innerHTML =
+        '<div class="card"><div class="card-label">' + yr + '年 決済件数</div><div class="card-val">' + yrSales.length.toLocaleString() + ' 件</div></div>' +
+        '<div class="card"><div class="card-label">' + yr + '年 総売上（税込）</div><div class="card-val">' + totalAmt.toLocaleString() + ' 円</div></div>' +
+        '<div class="card"><div class="card-label">Stripe手数料目安（3.6%）</div><div class="card-val" style="color:#c62828;">-' + totalFee.toLocaleString() + ' 円</div></div>' +
+        '<div class="card"><div class="card-label">' + yr + '年 手取り見込額</div><div class="card-val">' + totalNet.toLocaleString() + ' 円</div></div>';
+
+      document.getElementById("monthTableTitle").textContent = "📅 " + yr + "年 月別売上内訳（1月〜12月）";
+      let mRows = "";
+      for (let m = 1; m <= 12; m++) {
+        const mSales = yrSales.filter(s => Number(s.month) === m);
+        const mAmt = mSales.reduce((a, b) => a + Number(b.amount || 0), 0);
+        const mFee = mSales.reduce((a, b) => a + Number(b.stripeFee || 0), 0);
+        const mNet = mSales.reduce((a, b) => a + Number(b.netAmount || 0), 0);
+        mRows += '<tr style="' + (mSales.length > 0 ? 'background:#f1f8e9;font-weight:bold;' : 'color:#888;') + '">' +
+          '<td>' + m + '月</td>' +
+          '<td>' + mSales.length + ' 件</td>' +
+          '<td>' + mAmt.toLocaleString() + ' 円</td>' +
+          '<td>' + mFee.toLocaleString() + ' 円</td>' +
+          '<td>' + mNet.toLocaleString() + ' 円</td>' +
+        '</tr>';
+      }
+      document.getElementById("monthTableBody").innerHTML = mRows;
+
+      document.getElementById("detailTableTitle").textContent = "🧾 " + yr + "年 決済完了明細一覧（" + yrSales.length + "件）";
+      document.getElementById("detailTableBody").innerHTML = yrSales.length === 0
+        ? '<tr><td colspan="5" style="text-align:center;color:#777;padding:16px;">' + yr + '年の本番決済売上データはまだありません。</td></tr>'
+        : yrSales.map(s =>
+            '<tr>' +
+              '<td style="text-align:left;">' + (s.date || "") + '</td>' +
+              '<td style="text-align:left;"><strong>' + String(s.username || "").replace(/</g, "&lt;") + '</strong><br><span style="font-size:11px;color:#666;">申請ID: ' + s.adId + '</span></td>' +
+              '<td>' + Number(s.limit || 0).toLocaleString() + '回枠</td>' +
+              '<td><strong>' + Number(s.amount || 0).toLocaleString() + ' 円</strong></td>' +
+              '<td>' + Number(s.netAmount || 0).toLocaleString() + ' 円</td>' +
+            '</tr>'
+          ).join("");
+    }
+
+    function downloadYearCsv() {
+      const yrSales = ALL_SALES.filter(s => s && Number(s.year) === selectedYear);
+      const lines = ["決済日時,年,月,申請ID,会員名,UID,クリック枠,総売上(円),Stripe手数料目安(円),手取り見込額(円)"];
+      yrSales.forEach(s => {
+        lines.push([s.date, s.year, s.month, s.adId, '"' + String(s.username || "").replace(/"/g, '""') + '"', s.uid, s.limit, s.amount, s.stripeFee, s.netAmount].join(","));
+      });
+      const blob = new Blob(["\\uFEFF" + lines.join("\\n")], { type: "text/csv;charset=utf-8;" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "hookupstickers_sales_" + selectedYear + ".csv";
+      a.click();
+    }
+
+    renderSalesPage(selectedYear);
+  </script>
+</body>
+</html>`;
+      return new Response(salesHtml, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+
     
 
 
@@ -1622,7 +1475,7 @@ export default {
 
       const latestNoticeHtml = `
         <div style="margin-bottom:14px;text-align:right;">
-<a href="/admin-sales?key=${encodeURIComponent(url.searchParams.get("key") || "")}" style="display:inline-block;background:#2e7d32;color:#fff;text-decoration:none;font-weight:bold;padding:10px 16px;border-radius:8px;font-size:13px;">📊 年別・月別 売上管理台帳を開く ↗</a>
+          <a href="/admin-sales?key=${ADMIN_KEY}" style="display:inline-block;background:#2e7d32;color:#fff;text-decoration:none;font-weight:bold;padding:10px 16px;border-radius:8px;font-size:13px;">📊 年別・月別 売上管理台帳を開く ↗</a>
         </div>
         <div style="background:#fff3e0;border:2px solid #e65100;border-radius:12px;padding:16px;margin-bottom:24px;">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">
