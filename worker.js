@@ -496,6 +496,7 @@ export class OnlineCounter {
           target: String(body.target || "").slice(0, 150),
           detail: String(body.detail || "").slice(0, 1500),
           sender: String(body.sender || "匿名").slice(0, 50),
+          email: String(body.email || "").trim().slice(0, 120),
         });
         await this.state.storage.put("plan_requests", list.slice(0, 300));
         return new Response(JSON.stringify({ ok: true }), { headers: { "Content-Type": "application/json" } });
@@ -506,6 +507,7 @@ export class OnlineCounter {
         return new Response(JSON.stringify(list), { headers: { "Content-Type": "application/json" } });
       }
     }
+
          // 4-6. 会員イラスト投稿・編集・削除・検索・乱数キャッシュAPI（完全軽量インデックス＆個別キー分散保存）
     // 4-6. 会員イラスト投稿・編集・削除・検索・乱数キャッシュAPI
     if (
@@ -945,6 +947,39 @@ export default {
     const url = new URL(request.url);
     const id = env.ONLINE_COUNTER.idFromName("global-room");
     const stub = env.ONLINE_COUNTER.get(id);
+        // ★企画依頼の保存＆控えメール自動送信（POST /api/plan-requests）
+    if (request.method === "POST" && url.pathname === "/api/plan-requests") {
+      const body = await request.json().catch(() => ({}));
+      const saveRes = await stub.fetch(new Request(request.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }));
+      if (saveRes.ok && !body.action) {
+        const reqEmail = String(body.email || "").trim();
+        const senderName = String(body.sender || "匿名").slice(0, 50);
+        const themeText = String(body.theme || "").slice(0, 120);
+        const targetText = String(body.target || "").slice(0, 150);
+        const detailText = String(body.detail || "").slice(0, 1500);
+        if (reqEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(reqEmail) && env && env.RESEND_API_KEY) {
+          await fetch("https" + "://api." + "resend.com" + "/emails", {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${env.RESEND_API_KEY}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              from: "HookupStickers <noreply@hookupstickers.com>",
+              to: [reqEmail],
+              subject: "【HookupStickers】企画依頼を受け付けました（送信内容の控え）",
+              text: `${senderName} 様\n\nHookupStickers へ企画アイデア・ご依頼をお送りいただきありがとうございます。\n以下の内容で受け付けました（送信内容の控え）。\n\n■ お名前：${senderName}\n■ 企画テーマ：${themeText}\n■ 希望スタンプ・対象：${targetText}\n■ 企画詳細：\n${detailText}\n\n※いただいたアイデアは今後の動画制作の参考にさせていただきます。\n※このメールは送信専用アドレスから自動送信されています。\n\nHookupStickers 運営`,
+            }),
+          }).catch(() => {});
+        }
+      }
+      return saveRes;
+    }
+
 
        // ★会員登録・ログイン中継API（3重AIボット・攻撃防御付き）
     if (request.method === "POST" && url.pathname === "/api/auth") {
