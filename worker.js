@@ -1090,7 +1090,9 @@ export class OnlineCounter {
       this.broadcastCount();
     });
 
-        return new Response(null, { status: 101, webSocket: client });
+      
+    return new Response(null, { status: 101, webSocket: client });
+    }
   }
 
   broadcastCount() {
@@ -1106,6 +1108,7 @@ export class OnlineCounter {
 }
 
 export default {
+
 
   async fetch(request, env, ctx) {
 
