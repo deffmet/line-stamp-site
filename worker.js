@@ -1094,6 +1094,7 @@ export class OnlineCounter {
     return new Response(null, { status: 101, webSocket: client });
     }
   }
+  }
 
   broadcastCount() {
     const count = this.sessions.size;
