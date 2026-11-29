@@ -38,13 +38,15 @@
     </div>
     <h2 id="form-title">無料会員登録</h2>
 
-    <div class="form-group" id="username-group">
-      <label>ユーザー名（ニックネーム）</label>
-      <div style="position:relative;display:flex;align-items:center;">
-        <input type="text" id="username" placeholder="例：ねこクリエイター" oninput="checkUsernameRealtime()" style="padding-right:85px;">
-        <span id="username-status" style="position:absolute;right:10px;font-size:12px;font-weight:bold;pointer-events:none;"></span>
-      </div>
-    </div>
+        <div class="form-group" id="username-group">
+          <label>ユーザー名（ニックネーム）<span style="font-size:11px;color:#e65100;font-weight:normal;"> ※日本語・英数字のみ（記号不可）</span></label>
+          <div style="position:relative;display:flex;align-items:center;">
+            <input type="text" id="username" placeholder="例: ねこクリエイター" oninput="checkUsernameRealtime()" style="padding-right:90px;">
+            <span id="username-status" style="position:absolute;right:10px;font-size:12px;font-weight:bold;pointer-events:none;"></span>
+          </div>
+          <div style="font-size:11px;color:#777;margin-top:4px;">※2〜20文字の日本語・英数字のみ使用できます（@・.・,・_ などの記号やスペースは使えません）</div>
+        </div>
+
 
     <div class="form-group" id="role-group">
       <label>利用目的</label>
@@ -123,36 +125,43 @@
     msgBox.style.display = 'block';
   }
 
-  // ★ユーザー名のリアルタイム重複チェック（✅ 使用OK / ❌ 使用済み）
-  function checkUsernameRealtime() {
-    var val = document.getElementById('username').value.trim();
-    var statusEl = document.getElementById('username-status');
-    if (!statusEl) return;
-    if (!val) {
-      statusEl.textContent = '';
-      return;
-    }
-    statusEl.textContent = '⏳確認中';
-    statusEl.style.color = '#888';
-
-    clearTimeout(nameCheckTimer);
-    nameCheckTimer = setTimeout(async function() {
-      try {
-        var res = await fetch('/api/check-username?name=' + encodeURIComponent(val));
-        var data = await res.json();
-        if (document.getElementById('username').value.trim() !== val) return;
-        if (data.available) {
-          statusEl.textContent = '✅ 使用OK';
-          statusEl.style.color = '#2e7d32';
-        } else {
-          statusEl.textContent = '❌ 使用済み';
-          statusEl.style.color = '#d93025';
-        }
-      } catch (e) {
+    // ★ユーザー名のリアルタイム重複・記号チェック（✅ 使用可 / ❌ 記号不可 / ❌ 使用済み）
+    function checkUsernameRealtime() {
+      if (!isRegisterMode) return;
+      var val = document.getElementById('username').value.trim();
+      var statusEl = document.getElementById('username-status');
+      if (!statusEl) return;
+      if (!val) {
         statusEl.textContent = '';
+        return;
       }
-    }, 350);
-  }
+      if (val.length < 2 || val.length > 20 || !/^[a-zA-Z0-9ぁ-んァ-ヶ一-龠々ー]+$/.test(val)) {
+        statusEl.textContent = '❌ 記号不可';
+        statusEl.style.color = '#d32f2f';
+        return;
+      }
+      statusEl.textContent = '⏳ 確認中...';
+      statusEl.style.color = '#888';
+
+      clearTimeout(nameCheckTimer);
+      nameCheckTimer = setTimeout(async function() {
+        try {
+          var res = await fetch('/api/check-username?name=' + encodeURIComponent(val));
+          var data = await res.json();
+          if (document.getElementById('username').value.trim() !== val) return;
+          if (data.available) {
+            statusEl.textContent = '✅ 使用可';
+            statusEl.style.color = '#2e7d32';
+          } else {
+            statusEl.textContent = '❌ 使用済み';
+            statusEl.style.color = '#d32f2f';
+          }
+        } catch (e) {
+          statusEl.textContent = '';
+        }
+      }, 300);
+    }
+
 
   function toggleAuthMode() {
     isRegisterMode = !isRegisterMode;
@@ -203,29 +212,54 @@
     btn.disabled = true;
     btn.textContent = 'セキュリティ確認中...';
 
-    try {
-      var res = await fetch('/api/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: isRegisterMode ? 'register' : 'login',
-          email: email,
-          password: password,
-          username: username,
-          role: role,
-          trap: trap,
-          cfToken: cfToken
-        })
-      });
-      var data = await res.json();
+      try {
+        if (isRegisterMode) {
+          if (username.length < 2 || username.length > 20 || !/^[a-zA-Z0-9ぁ-んァ-ヶ一-龠々ー]+$/.test(username)) {
+            throw new Error('ユーザー名は2〜20文字の日本語・英数字のみ使用できます（@・.・,・_ などの記号やスペースは使えません）');
+          }
+          var regRes = await fetch('/api/register', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: email,
+              password: password,
+              username: username,
+              role: role,
+              trap: trap,
+              cfToken: cfToken
+            })
+          });
+          var regData = await regRes.json();
+          if (!regRes.ok || !regData.ok) {
+            throw new Error(regData.error || '仮登録に失敗しました');
+          }
+          showMessage('📧 確認メールを送信しました！10分以内にメール内のリンクをクリックして登録を完了してください。', false);
+          return;
+        }
 
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || '認証に失敗しました');
-      }
+        var res = await fetch('/api/auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'login',
+            email: email,
+            password: password,
+            username: username,
+            role: role,
+            trap: trap,
+            cfToken: cfToken
+          })
+        });
+        var data = await res.json();
 
-      localStorage.setItem('site_user', JSON.stringify(data.user));
-      renderMypage(data.user);
-      showMessage(isRegisterMode ? '会員登録が完了しました！' : 'ログインしました！', false);
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || 'ログインに失敗しました');
+        }
+
+        localStorage.setItem('site_user', JSON.stringify(data.user));
+        renderMypage(data.user);
+        showMessage('ログインしました！', false);
+
        } catch (e) {
       var errText = e.message || '';
       if (errText.indexOf('EMAIL_EXISTS') !== -1) {
