@@ -237,6 +237,24 @@
           return;
         }
 
+
+        // まずメール認証本登録済み会員を照合（該当すれば即ログイン、なければ従来の /api/auth へ）
+        var localRes = await fetch('/api/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: email, password: password })
+        });
+        if (localRes.ok) {
+          var localData = await localRes.json();
+          if (localData && localData.ok && localData.user) {
+            localStorage.setItem('site_user', JSON.stringify(localData.user));
+            renderMypage(localData.user);
+            showMessage('ログインしました！', false);
+            return;
+          }
+        }
+
+        
         var res = await fetch('/api/auth', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
