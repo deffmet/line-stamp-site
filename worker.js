@@ -60,6 +60,142 @@ export class OnlineCounter {
         headers: { "Content-Type": "application/json" },
       });
     }
+    // 3-9. 仮登録保存（記号禁止・重複ブロック・10分有効トークン発行）
+    if (request.method === "POST" && url.pathname === "/api/register") {
+      const body = await request.json().catch(() => ({}));
+      const cleanName = String(body.username || "").trim();
+      const cleanEmail = String(body.email || "").trim().toLowerCase();
+      const rawPass = String(body.password || "");
+
+      if (!cleanName || cleanName.length < 2 || cleanName.length > 20 || !/^[a-zA-Z0-9ぁ-んァ-ヶ一-龠々ー]+$/.test(cleanName)) {
+        return new Response(JSON.stringify({
+          ok: false,
+          error: "ユーザー名は2〜20文字の日本語・英数字のみ使用できます（@・.・,・_ などの記号やスペースは使えません）"
+        }), { status: 400, headers: { "Content-Type": "application/json" } });
+      }
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return new Response(JSON.stringify({ ok: false, error: "正しいメールアドレスを入力してください" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (rawPass.length < 6) {
+        return new Response(JSON.stringify({ ok: false, error: "パスワードは6文字以上で入力してください" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      const users = (await this.state.storage.get("users")) || [];
+      if (users.some((u) => String(u.username || "").toLowerCase() === cleanName.toLowerCase())) {
+        return new Response(JSON.stringify({ ok: false, error: "このユーザー名はすでに使用されています。別の名前にしてください" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (users.some((u) => String(u.email || "").toLowerCase() === cleanEmail)) {
+        return new Response(JSON.stringify({ ok: false, error: "このメールアドレスはすでに登録されています" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      const token = crypto.randomUUID().replace(/-/g, "");
+      const expiresAt = Date.now() + 10 * 60 * 1000;
+      await this.state.storage.put("pending_reg_" + token, {
+        token,
+        expiresAt,
+        username: cleanName,
+        email: cleanEmail,
+        password: rawPass,
+        role: String(body.role || "both"),
+      });
+
+      const verifyUrl = "https" + "://hookupstickers.com" + "/verify-email?token=" + token;
+      return new Response(JSON.stringify({ ok: true, verifyUrl: verifyUrl }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    // 3-9B. 10分有効メール認証トークン検証API（POST /api/verify-email）
+    if (request.method === "POST" && url.pathname === "/api/verify-email") {
+      const body = await request.json().catch(() => ({}));
+      const token = String(body.token || "").replace(/[^a-zA-Z0-9]/g, "");
+      if (!token) {
+        return new Response(JSON.stringify({ ok: false, error: "無効な認証リンクです。" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      const pending = await this.state.storage.get("pending_reg_" + token);
+      if (!pending) {
+        return new Response(JSON.stringify({ ok: false, error: "この認証リンクはすでに使用済みか、存在しません。" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (Date.now() > Number(pending.expiresAt || 0)) {
+        await this.state.storage.delete("pending_reg_" + token);
+        return new Response(JSON.stringify({ ok: false, error: "認証リンクの有効期限（10分）が切れました。最初から新規登録をやり直してください。" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      let users = (await this.state.storage.get("users")) || [];
+      if (users.some((u) => String(u.username || "").toLowerCase() === pending.username.toLowerCase())) {
+        await this.state.storage.delete("pending_reg_" + token);
+        return new Response(JSON.stringify({ ok: false, error: "タッチの差で同じユーザー名が登録されました。別の名前で再登録してください。" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (users.some((u) => String(u.email || "").toLowerCase() === pending.email.toLowerCase())) {
+        await this.state.storage.delete("pending_reg_" + token);
+        return new Response(JSON.stringify({ ok: false, error: "このメールアドレスはすでに本登録済みです。" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      const newUser = {
+        uid: "U" + Date.now(),
+        username: pending.username,
+        email: pending.email,
+        password: pending.password,
+        role: pending.role || "both",
+        createdAt: new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }),
+      };
+      users.unshift(newUser);
+      await this.state.storage.put("users", users);
+      await this.state.storage.delete("pending_reg_" + token);
+
+      const safeUser = { uid: newUser.uid, username: newUser.username, email: newUser.email, role: newUser.role };
+      return new Response(JSON.stringify({ ok: true, user: safeUser }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    // 3-9C. メール認証本登録会員のログイン照合API（POST /api/login）
+    if (request.method === "POST" && url.pathname === "/api/login") {
+      const body = await request.json().catch(() => ({}));
+      const cleanEmail = String(body.email || "").trim().toLowerCase();
+      const rawPass = String(body.password || "");
+      const storedUsers = (await this.state.storage.get("users")) || [];
+      const matched = storedUsers.find(
+        (u) => String(u.email || "").toLowerCase() === cleanEmail && u.password === rawPass
+      );
+      if (matched) {
+        return new Response(JSON.stringify({
+          ok: true,
+          user: { uid: matched.uid, username: matched.username, email: matched.email, role: matched.role }
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: false, notLocal: true }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
 
     // 4. 管理者用：会員一覧の取得（GET /api/users）
     if (request.method === "GET" && url.pathname === "/api/users") {
@@ -980,6 +1116,7 @@ export default {
       return saveRes;
     }
     // ★動画審査通過時（payment_pending）のお支払い催促メール自動送信
+    
     if (request.method === "POST" && url.pathname === "/api/short-ads") {
       const body = await request.json().catch(() => ({}));
       const adRes = await stub.fetch(new Request(request.url, {
@@ -1013,6 +1150,127 @@ export default {
         } catch (e) {}
       }
       return adRes;
+    }
+    // ★新規仮登録メール送信（POST /api/register）
+    if (request.method === "POST" && url.pathname === "/api/register") {
+      const body = await request.json().catch(() => ({}));
+      if (body.trap && String(body.trap).trim() !== "") {
+        return new Response(JSON.stringify({ ok: false, error: "不正なアクセスを検知しました。" }), {
+          status: 403,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      const res = await stub.fetch(new Request(request.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }));
+      const data = await res.json().catch(() => ({ ok: false, error: "登録処理エラー" }));
+      if (!res.ok || !data.ok) {
+        return new Response(JSON.stringify(data), { status: res.status || 400, headers: { "Content-Type": "application/json" } });
+      }
+
+      if (env && env.RESEND_API_KEY && data.verifyUrl) {
+        const cleanName = String(body.username || "").trim();
+        const cleanEmail = String(body.email || "").trim().toLowerCase();
+        const mailRes = await fetch("https" + "://api." + "resend.com" + "/emails", {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${env.RESEND_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            from: "HookupStickers <noreply@hookupstickers.com>",
+            to: [cleanEmail],
+            subject: "【HookupStickers】本登録を完了してください（有効期限：10分）",
+            text: `${cleanName} 様\n\nHookupStickers への仮登録ありがとうございます。\n以下の認証リンクをクリックして、本登録を完了してください。\n\n▼ 本登録完了リンク（発行から10分間のみ有効）\n${data.verifyUrl}\n\n※10分を過ぎるとリンクは無効になりますので、その場合は最初から新規登録を行ってください。\n※このメールに心当たりがない場合は破棄してください。\n\nHookupStickers 運営`,
+          }),
+        });
+        if (!mailRes.ok) {
+          return new Response(JSON.stringify({ ok: false, error: "確認メールの送信に失敗しました。メールアドレスをご確認ください。" }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+      }
+
+      return new Response(JSON.stringify({
+        ok: true,
+        pendingVerify: true,
+        message: "確認メールを送信しました！10分以内にメール内のリンクをクリックして登録を完了してください。"
+      }), { headers: { "Content-Type": "application/json" } });
+    }
+
+    // ★認証リンククリック時の完了ページ（/verify-email）
+    if (url.pathname === "/verify-email") {
+      const token = String(url.searchParams.get("token") || "").replace(/[^a-zA-Z0-9]/g, "");
+      let result = { ok: false, error: "認証処理に失敗しました。" };
+      try {
+        const verifyRes = await stub.fetch(new Request("https" + "://dummy/api/verify-email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: token }),
+        }));
+        const txt = await verifyRes.text();
+        result = JSON.parse(txt);
+      } catch (e) {
+        result = { ok: false, error: "認証リンクが無効または期限切れです。" };
+      }
+
+      const isOk = Boolean(result && result.ok && result.user);
+      const safeName = isOk ? String(result.user.username || "").replace(/</g, "&lt;") : "";
+      const safeUserJson = isOk ? JSON.stringify(JSON.stringify(result.user)) : '""';
+      const safeErr = String((result && result.error) || "認証リンクが無効または期限切れです。").replace(/</g, "&lt;");
+
+      const html = `<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>会員登録認証 | HookupStickers</title>
+  <style>
+    body { font-family: sans-serif; background: #fff8f0; color: #3e2723; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 16px; }
+    .box { background: #fff; border: 2px solid ${isOk ? "#2e7d32" : "#c62828"}; border-radius: 16px; padding: 28px 22px; max-width: 440px; width: 100%; text-align: center; box-shadow: 0 4px 16px rgba(0,0,0,0.08); }
+    .btn { display: inline-block; margin-top: 18px; background: #e65100; color: #fff; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 999px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    ${isOk ? `
+      <div style="font-size:40px;margin-bottom:8px;">✅</div>
+      <h1 style="margin:0 0 10px;font-size:20px;color:#2e7d32;">登録されました。</h1>
+      <p style="font-size:14px;line-height:1.6;"><strong>${safeName}</strong> 様、メールアドレスの認証が完了し、本登録が確定しました！</p>
+      <a href="/index.html" class="btn">トップページへ移動して始める →</a>
+      <script>
+        try { localStorage.setItem("site_user", ${safeUserJson}); } catch (e) {}
+      </script>
+    ` : `
+      <div style="font-size:40px;margin-bottom:8px;">⚠️</div>
+      <h1 style="margin:0 0 10px;font-size:18px;color:#c62828;">認証できませんでした</h1>
+      <p style="font-size:14px;line-height:1.6;">${safeErr}</p>
+      <a href="/index.html" class="btn">トップページへ戻る</a>
+    `}
+  </div>
+</body>
+</html>`;
+      return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+
+    // ★メール認証本登録会員のログイン照合中継（POST /api/login）
+    if (request.method === "POST" && url.pathname === "/api/login") {
+      return stub.fetch(request);
+    }
+
+    // ★ユーザー名リアルタイム重複・記号チェック（GET /api/check-username）
+    if (request.method === "GET" && url.pathname === "/api/check-username") {
+      const checkName = String(url.searchParams.get("name") || "").trim().toLowerCase();
+      if (!checkName || checkName.length < 2 || checkName.length > 20 || !/^[a-zA-Z0-9ぁ-んァ-ヶ一-龠々ー]+$/.test(checkName)) {
+        return new Response(JSON.stringify({ available: false }), { headers: { "Content-Type": "application/json" } });
+      }
+      const uRes = await stub.fetch(new Request("https" + "://dummy/api/users?key=" + encodeURIComponent(ADMIN_KEY)));
+      const uList = await uRes.json().catch(() => []);
+      const exists = Array.isArray(uList) && uList.some((u) => String(u.username || "").toLowerCase() === checkName);
+      return new Response(JSON.stringify({ available: !exists }), { headers: { "Content-Type": "application/json" } });
     }
 
 
