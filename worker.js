@@ -126,48 +126,50 @@ export class OnlineCounter {
    }), { headers: { "Content-Type": "application/json" } });
 
 
-    // 3-9B. 10分有効メール認証トークン検証API
-    if (url.pathname === "/api/verify-email") {
-      const token = String(url.searchParams.get("token") || "").replace(/[^a-zA-Z0-9]/g, "");
-      if (!token) {
-        return new Response(JSON.stringify({ ok: false, error: "無効な認証リンクです。" }), { status: 400 });
-      }
-      const pending = await this.state.storage.get("pending_reg_" + token);
-      if (!pending) {
-        return new Response(JSON.stringify({ ok: false, error: "この認証リンクはすでに使用済みか、存在しません。" }), { status: 400 });
-      }
-      if (Date.now() > Number(pending.expiresAt || 0)) {
-        await this.state.storage.delete("pending_reg_" + token);
-        return new Response(JSON.stringify({ ok: false, error: "認証リンクの有効期限（10分）が切れました。最初から新規登録をやり直してください。" }), { status: 400 });
-      }
-
-      let users = (await this.state.storage.get("users")) || [];
-      if (users.some((u) => String(u.username || "").toLowerCase() === pending.username.toLowerCase())) {
-        await this.state.storage.delete("pending_reg_" + token);
-        return new Response(JSON.stringify({ ok: false, error: "タッチの差で同じユーザー名が登録されました。別の名前で再登録してください。" }), { status: 400 });
-      }
-      if (users.some((u) => String(u.email || "").toLowerCase() === pending.email.toLowerCase())) {
-        await this.state.storage.delete("pending_reg_" + token);
-        return new Response(JSON.stringify({ ok: false, error: "このメールアドレスはすでに本登録済みです。" }), { status: 400 });
-      }
-
-      const newUser = {
-        uid: "U" + Date.now(),
-        username: pending.username,
-        email: pending.email,
-        password: pending.password,
-        role: pending.role || "both",
-        createdAt: new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }),
-      };
-      users.unshift(newUser);
-      await this.state.storage.put("users", users);
-      await this.state.storage.delete("pending_reg_" + token);
-
-      const safeUser = { uid: newUser.uid, username: newUser.username, email: newUser.email, role: newUser.role };
-      return new Response(JSON.stringify({ ok: true, user: safeUser }), {
-        headers: { "Content-Type": "application/json" },
-      });
+  // 3-9B. 10分有効メール認証トークン検証API（POST /api/verify-email）
+  if (request.method === "POST" && url.pathname === "/api/verify-email") {
+    const body = await request.json().catch(() => ({}));
+    const token = String(body.token || "").replace(/[^a-zA-Z0-9]/g, "");
+    if (!token) {
+      return new Response(JSON.stringify({ ok: false, error: "無効な認証リンクです。" }), { status: 400, headers: { "Content-Type": "application/json" } });
     }
+    const pending = await this.state.storage.get("pending_reg_" + token);
+    if (!pending) {
+      return new Response(JSON.stringify({ ok: false, error: "この認証リンクはすでに使用済みか、有効期限が切れています。" }), { status: 400, headers: { "Content-Type": "application/json" } });
+    }
+    if (Date.now() > Number(pending.expiresAt || 0)) {
+      await this.state.storage.delete("pending_reg_" + token);
+      return new Response(JSON.stringify({ ok: false, error: "認証リンクの有効期限（10分）が切れました。最初から新規登録をやり直してください。" }), { status: 400, headers: { "Content-Type": "application/json" } });
+    }
+
+    let users = (await this.state.storage.get("users")) || [];
+    if (users.some((u) => String(u.username || "").toLowerCase() === pending.username.toLowerCase())) {
+      await this.state.storage.delete("pending_reg_" + token);
+      return new Response(JSON.stringify({ ok: false, error: "タッチの差で同じユーザー名が登録されました。別の名前で再登録してください。" }), { status: 400, headers: { "Content-Type": "application/json" } });
+    }
+    if (users.some((u) => String(u.email || "").toLowerCase() === pending.email.toLowerCase())) {
+      await this.state.storage.delete("pending_reg_" + token);
+      return new Response(JSON.stringify({ ok: false, error: "このメールアドレスはすでに本登録済みです。" }), { status: 400, headers: { "Content-Type": "application/json" } });
+    }
+
+    const newUser = {
+      uid: "U" + Date.now(),
+      username: pending.username,
+      email: pending.email,
+      password: pending.password,
+      role: pending.role || "both",
+      createdAt: new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" }),
+    };
+    users.unshift(newUser);
+    await this.state.storage.put("users", users);
+    await this.state.storage.delete("pending_reg_" + token);
+
+    const safeUser = { uid: newUser.uid, username: newUser.username, email: newUser.email, role: newUser.role };
+    return new Response(JSON.stringify({ ok: true, user: safeUser }), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
 
     // 3-9C. メール認証本登録会員のログイン照合API（POST /api/login）
     if (request.method === "POST" && url.pathname === "/api/login") {
@@ -1175,9 +1177,15 @@ export default {
       const token = String(url.searchParams.get("token") || "").replace(/[^a-zA-Z0-9]/g, "");
       let result = { ok: false, error: "認証処理に失敗しました。" };
       try {
-        const verifyRes = await stub.fetch(new Request("https" + "://dummy/api/verify-email?token=" + token));
+        const verifyRes = await stub.fetch(new Request("https" + "://dummy/api/verify-email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: token })
+        }));
         const txt = await verifyRes.text();
         result = JSON.parse(txt);
+
+
       } catch (e) {
         result = { ok: false, error: "認証データ読み込みエラー：" + (e && e.message ? e.message : "") };
       }
