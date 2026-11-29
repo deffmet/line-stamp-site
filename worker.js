@@ -304,30 +304,59 @@ export class OnlineCounter {
           }
           const isExpired = (now - startedAt) >= SEVEN_DAYS_MS;
           const isMaxed = Number(activeAd.clicks || 0) >= Number(activeAd.limit || 1000);
-          if (isExpired || isMaxed) {
-            activeAd.status = "completed";
-            activeAd.endedReason = isMaxed ? "クリック上限到達" : "掲載期間（7日間）満了";
-            activeAd.endedAt = new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
-            activeAd = null;
-            changed = true;
+             if (isExpired || isMaxed) {
+          activeAd.status = "completed";
+          activeAd.endedReason = isMaxed ? "クリック上限達成" : "有効期限（30日）満了";
+          activeAd.endedDate = new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
+          if (!activeAd.endMailQueued && activeAd.email) {
+            activeAd.endMailQueued = true;
+            const mailQ = (await this.state.storage.get("pending_ad_emails")) || [];
+            mailQ.push({
+              type: "completed",
+              email: activeAd.email,
+              username: activeAd.username || "会員",
+              title: activeAd.title || "",
+              clicks: Number(activeAd.clicks || 0),
+              limit: Number(activeAd.limit || 1000),
+              endedReason: activeAd.endedReason,
+              endedDate: activeAd.endedDate,
+            });
+            await this.state.storage.put("pending_ad_emails", mailQ);
           }
+          activeAd = null;
+          changed = true;
         }
+      }
 
-        // 2. 掲載中が空なら、決済済み予約（queued）の中から一番古いものを自動昇格
-        if (!activeAd) {
-          const queuedAds = list
-            .filter((item) => item.status === "queued")
-            .sort((a, b) => Number(a.paidAt || a.id) - Number(b.paidAt || b.id));
-          if (queuedAds.length > 0) {
-            const nextAd = queuedAds[0];
-            nextAd.status = "approved";
-            nextAd.clicks = 0;
-            nextAd.startedAt = now;
-            nextAd.startedDate = new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
-            activeAd = nextAd;
-            changed = true;
+      // 2. 掲載中が空なら、決済済みの予約（queued）の中から一番古いものを自動移行
+      if (!activeAd) {
+        const queuedList = list
+          .filter((item) => item.status === "queued")
+          .sort((a, b) => Number(a.paidAt || a.id) - Number(b.paidAt || b.id));
+        if (queuedList.length > 0) {
+          const nextAd = queuedList[0];
+          nextAd.status = "approved";
+          nextAd.clicks = 0;
+          nextAd.startedAt = now;
+          nextAd.startedDate = new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
+          if (!nextAd.startMailQueued && nextAd.email) {
+            nextAd.startMailQueued = true;
+            const mailQ = (await this.state.storage.get("pending_ad_emails")) || [];
+            mailQ.push({
+              type: "started",
+              email: nextAd.email,
+              username: nextAd.username || "会員",
+              title: nextAd.title || "",
+              limit: Number(nextAd.limit || 1000),
+              startedDate: nextAd.startedDate,
+            });
+            await this.state.storage.put("pending_ad_emails", mailQ);
           }
+          activeAd = nextAd;
+          changed = true;
         }
+      }
+
 
         if (changed) {
           await this.state.storage.put("short_ads", list);
@@ -611,6 +640,14 @@ export class OnlineCounter {
         await this.state.storage.put("short_ads", list.slice(0, 300));
         return new Response(JSON.stringify({ ok: true, item: newItem }), { headers: { "Content-Type": "application/json" } });
       }
+    }
+    // 4-4C. 掲載開始・終了メールキューの取り出し（内部用）
+    if (request.method === "POST" && url.pathname === "/api/pop-ad-emails") {
+      const mailQ = (await this.state.storage.get("pending_ad_emails")) || [];
+      if (mailQ.length > 0) {
+        await this.state.storage.delete("pending_ad_emails");
+      }
+      return new Response(JSON.stringify(mailQ), { headers: { "Content-Type": "application/json" } });
     }
 
 
@@ -1538,6 +1575,45 @@ export default {
       }
     }
 
+    // ★ショート動画の掲載開始・終了メールの自動送信処理
+    if (url.pathname.startsWith("/api/short-ads")) {
+      const res = await stub.fetch(request);
+      if (env && env.RESEND_API_KEY) {
+        try {
+          const popRes = await stub.fetch(new Request("https" + "://dummy/api/pop-ad-emails", { method: "POST" }));
+          const mailList = await popRes.json().catch(() => []);
+          if (Array.isArray(mailList) && mailList.length > 0) {
+            const adPageUrl = "https" + "://hookupstickers.com" + "/short_ad.html";
+            for (const m of mailList) {
+              if (!m || !m.email) continue;
+              const isStarted = m.type === "started";
+              const subject = isStarted
+                ? "【HookupStickers】ご予約中のショート動画の掲載が開始されました"
+                : "【HookupStickers】ショート動画の掲載が終了いたしました（実績ご報告）";
+
+              const text = isStarted
+                ? `${m.username} 様\n\nいつも HookupStickers をご利用いただきありがとうございます。\nご予約いただいていたショート動画の掲載順番が到来し、トップページでの掲載が開始されました。\n\n■ 動画タイトル：${m.title}\n■ 目標クリック数：${Number(m.limit || 1000).toLocaleString()} クリックまで\n■ 掲載開始日時：${m.startedDate}\n\n現在のクリック数や掲載状況は、下記の会員専用ページよりいつでもご確認いただけます。\n\n▼ 会員専用・掲載管理ページ\n${adPageUrl}\n\nHookupStickers 運営`
+                : `${m.username} 様\n\nいつも HookupStickers をご利用いただきありがとうございます。\n掲載中のショート動画が規定条件に達したため、掲載を終了いたしました。\n\n■ 動画タイトル：${m.title}\n■ 終了理由：${m.endedReason}\n■ 実績クリック数：${Number(m.clicks || 0).toLocaleString()} / ${Number(m.limit || 1000).toLocaleString()} クリック\n■ 掲載終了日時：${m.endedDate}\n\nこのたびはご利用いただき誠にありがとうございました。\n再度動画の掲載をご希望の際は、下記ページよりいつでも新規お申し込みいただけます。\n\n▼ ショート動画掲載・再申し込みページ\n${adPageUrl}\n\nHookupStickers 運営`;
+
+              await fetch("https" + "://api." + "resend.com" + "/emails", {
+                method: "POST",
+                headers: {
+                  "Authorization": `Bearer ${env.RESEND_API_KEY}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  from: "HookupStickers <noreply@hookupstickers.com>",
+                  to: [m.email],
+                  subject: subject,
+                  text: text,
+                }),
+              }).catch(() => {});
+            }
+          }
+        } catch (e) {}
+      }
+      return res;
+    }
 
 
 
