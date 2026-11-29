@@ -1094,7 +1094,6 @@ export class OnlineCounter {
     return new Response(null, { status: 101, webSocket: client });
     }
   }
-  }
 
   broadcastCount() {
     const count = this.sessions.size;
@@ -1196,15 +1195,17 @@ export default {
       const token = String(url.searchParams.get("token") || "").replace(/[^a-zA-Z0-9]/g, "");
       let result = { ok: false, error: "認証処理に失敗しました。" };
       try {
-        const verifyRes = await stub.fetch(new Request("https" + "://dummy/api/verify-email", {
+        // GET と POST のどちらで定義されていても確実に通るようにまず POST を試し、404/素通りなら GET を呼ぶ
+        let verifyRes = await stub.fetch(new Request("https" + "://dummy/api/verify-email?token=" + token, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ token: token })
         }));
+        if (!verifyRes.ok && verifyRes.status !== 400) {
+          verifyRes = await stub.fetch(new Request("https" + "://dummy/api/verify-email?token=" + token));
+        }
         const txt = await verifyRes.text();
         result = JSON.parse(txt);
-
-
       } catch (e) {
         result = { ok: false, error: "認証データ読み込みエラー：" + (e && e.message ? e.message : "") };
       }
@@ -1247,6 +1248,7 @@ export default {
 </html>`;
       return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
     }
+
 
 
     // ★メール認証本登録会員のログイン照合中継（POST /api/login）
@@ -1820,7 +1822,7 @@ export default {
 
       const latestNoticeHtml = `
         <div style="margin-bottom:14px;text-align:right;">
-          <a href="/admin-sales?key=${ADMIN_KEY}" style="display:inline-block;background:#2e7d32;color:#fff;text-decoration:none;font-weight:bold;padding:10px 16px;border-radius:8px;font-size:13px;">📊 年別・月別 売上管理台帳を開く ↗</a>
+<a href="/admin-sales?key=${encodeURIComponent(url.searchParams.get("key") || "")}" style="display:inline-block;background:#2e7d32;color:#fff;text-decoration:none;font-weight:bold;padding:10px 16px;border-radius:8px;font-size:13px;">📊 年別・月別 売上管理台帳を開く ↗</a>
         </div>
         <div style="background:#fff3e0;border:2px solid #e65100;border-radius:12px;padding:16px;margin-bottom:24px;">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">
