@@ -1152,42 +1152,86 @@ export default {
       }
       return saveRes;
     }
-    // ★動画審査通過時（payment_pending）のお支払い催促メール自動送信
-    
-    if (request.method === "POST" && url.pathname === "/api/short-ads") {
-      const body = await request.json().catch(() => ({}));
-      const adRes = await stub.fetch(new Request(request.url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }));
-      if (adRes.ok && body.action === "set_status" && body.status === "payment_pending" && body.key === ADMIN_KEY) {
+      // ★ショート動画の審査通過（催促）・掲載開始・掲載終了メールの統合自動送信
+    if (url.pathname.startsWith("/api/short-ads")) {
+      let bodyClone = null;
+      if (request.method === "POST") {
+        bodyClone = await request.clone().json().catch(() => null);
+      }
+      const res = await stub.fetch(request);
+
+      if (env && env.RESEND_API_KEY) {
+        // 1. 運営が「承諾（payment_pending）」した瞬間のお支払い催促メール
+        if (
+          res.ok &&
+          bodyClone &&
+          bodyClone.action === "set_status" &&
+          bodyClone.status === "payment_pending" &&
+          bodyClone.key === ADMIN_KEY
+        ) {
+          try {
+            const listRes = await stub.fetch(new Request("https" + "://dummy/api/short-ads?key=" + encodeURIComponent(ADMIN_KEY)));
+            const allAds = await listRes.json().catch(() => []);
+            const target = Array.isArray(allAds) ? allAds.find((a) => String(a.id) === String(bodyClone.id)) : null;
+            if (target && target.email) {
+              const feeYen = Math.round(Number(target.limit || 1000) * 0.1);
+              const adPageUrl = "https" + "://hookupstickers.com" + "/short_ad.html";
+              const payLink = target.stripeUrl || "";
+              await fetch("https" + "://api." + "resend.com" + "/emails", {
+                method: "POST",
+                headers: {
+                  "Authorization": `Bearer ${env.RESEND_API_KEY}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  from: "HookupStickers <noreply@hookupstickers.com>",
+                  to: [target.email],
+                  subject: "【HookupStickers】ショート動画の審査を通過しました（お支払い手続きのご案内）",
+                  text: `${target.username} 様\n\nいつも HookupStickers をご利用いただきありがとうございます。\nご申請いただいたショート動画の審査が完了し、承認されました。\n\n■ 動画タイトル：${target.title}\n■ プラン：上限 ${Number(target.limit || 1000).toLocaleString()}クリックまで（${feeYen.toLocaleString()}円・税込）\n■ 申請ID：${target.id}\n\n下記ページより決済を完了いただくと、自動的にトップページ掲載（または予約待ち）へ反映されます。\n\n▼ 会員専用・掲載管理ページ\n${adPageUrl}\n${payLink ? `\n▼ 直接お支払いリンク（Stripe）\n${payLink}?prefilled_email=${encodeURIComponent(target.email)}\n` : ""}\n※お支払いが完了するまで掲載は開始されませんのでご注意ください。\n\nHookupStickers 運営`,
+                }),
+              }).catch(() => {});
+            }
+          } catch (e) {}
+        }
+
+        // 2. 予約からの「掲載開始」および上限達成による「掲載終了」の自動報告メール
         try {
-          const listRes = await stub.fetch(new Request("https" + "://dummy/api/short-ads?key=" + encodeURIComponent(ADMIN_KEY)));
-          const allAds = await listRes.json().catch(() => []);
-          const target = Array.isArray(allAds) ? allAds.find((a) => String(a.id) === String(body.id)) : null;
-          if (target && target.email && env && env.RESEND_API_KEY) {
-            const feeYen = Math.round(Number(target.limit || 1000) * 0.1);
+          const popRes = await stub.fetch(new Request("https" + "://dummy/api/pop-ad-emails", { method: "POST" }));
+          const mailList = await popRes.json().catch(() => []);
+          if (Array.isArray(mailList) && mailList.length > 0) {
             const adPageUrl = "https" + "://hookupstickers.com" + "/short_ad.html";
-            const payLink = target.stripeUrl || "";
-            await fetch("https" + "://api." + "resend.com" + "/emails", {
-              method: "POST",
-              headers: {
-                "Authorization": `Bearer ${env.RESEND_API_KEY}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                from: "HookupStickers <noreply@hookupstickers.com>",
-                to: [target.email],
-                subject: "【HookupStickers】ショート動画の審査を通過しました（お支払い手続きのご案内）",
-                text: `${target.username} 様\n\nいつも HookupStickers をご利用いただきありがとうございます。\nご申請いただいたショート動画の審査が完了し、承認されました。\n\n■ 動画タイトル：${target.title}\n■ プラン：上限 ${Number(target.limit || 1000).toLocaleString()}クリックまで（${feeYen.toLocaleString()}円・税込）\n■ 申請ID：${target.id}\n\n下記ページより決済を完了いただくと、自動的にトップページ掲載（または予約待ち）へ反映されます。\n\n▼ 会員専用・掲載管理ページ\n${adPageUrl}\n${payLink ? `\n▼ 直接お支払いリンク（Stripe）\n${payLink}?prefilled_email=${encodeURIComponent(target.email)}\n` : ""}\n※お支払いが完了するまで掲載は開始されませんのでご注意ください。\n\nHookupStickers 運営`,
-              }),
-            }).catch(() => {});
+            for (const m of mailList) {
+              if (!m || !m.email) continue;
+              const isStarted = m.type === "started";
+              const subject = isStarted
+                ? "【HookupStickers】ご予約中のショート動画の掲載が開始されました"
+                : "【HookupStickers】ショート動画の掲載が終了いたしました（実績ご報告）";
+
+              const text = isStarted
+                ? `${m.username} 様\n\nいつも HookupStickers をご利用いただきありがとうございます。\nご予約いただいていたショート動画の掲載順番が到来し、トップページでの掲載が開始されました。\n\n■ 動画タイトル：${m.title}\n■ 目標クリック数：${Number(m.limit || 1000).toLocaleString()} クリックまで\n■ 掲載開始日時：${m.startedDate}\n\n現在のクリック数や掲載状況は、下記の会員専用ページよりいつでもご確認いただけます。\n\n▼ 会員専用・掲載管理ページ\n${adPageUrl}\n\nHookupStickers 運営`
+                : `${m.username} 様\n\nいつも HookupStickers をご利用いただきありがとうございます。\n掲載中のショート動画が規定条件に達したため、掲載を終了いたしました。\n\n■ 動画タイトル：${m.title}\n■ 終了理由：${m.endedReason}\n■ 実績クリック数：${Number(m.clicks || 0).toLocaleString()} / ${Number(m.limit || 1000).toLocaleString()} クリック\n■ 掲載終了日時：${m.endedDate}\n\nこのたびはご利用いただき誠にありがとうございました。\n再度動画の掲載をご希望の際は、下記ページよりいつでも新規お申し込みいただけます。\n\n▼ ショート動画掲載・再申し込みページ\n${adPageUrl}\n\nHookupStickers 運営`;
+
+              await fetch("https" + "://api." + "resend.com" + "/emails", {
+                method: "POST",
+                headers: {
+                  "Authorization": `Bearer ${env.RESEND_API_KEY}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  from: "HookupStickers <noreply@hookupstickers.com>",
+                  to: [m.email],
+                  subject: subject,
+                  text: text,
+                }),
+              }).catch(() => {});
+            }
           }
         } catch (e) {}
       }
-      return adRes;
+
+      return res;
     }
+
     // ★新規仮登録メール送信（POST /api/register）
     if (request.method === "POST" && url.pathname === "/api/register") {
       const body = await request.json().catch(() => ({}));
@@ -1573,46 +1617,6 @@ export default {
           headers: { "Content-Type": "application/json" },
         });
       }
-    }
-
-    // ★ショート動画の掲載開始・終了メールの自動送信処理
-    if (url.pathname.startsWith("/api/short-ads")) {
-      const res = await stub.fetch(request);
-      if (env && env.RESEND_API_KEY) {
-        try {
-          const popRes = await stub.fetch(new Request("https" + "://dummy/api/pop-ad-emails", { method: "POST" }));
-          const mailList = await popRes.json().catch(() => []);
-          if (Array.isArray(mailList) && mailList.length > 0) {
-            const adPageUrl = "https" + "://hookupstickers.com" + "/short_ad.html";
-            for (const m of mailList) {
-              if (!m || !m.email) continue;
-              const isStarted = m.type === "started";
-              const subject = isStarted
-                ? "【HookupStickers】ご予約中のショート動画の掲載が開始されました"
-                : "【HookupStickers】ショート動画の掲載が終了いたしました（実績ご報告）";
-
-              const text = isStarted
-                ? `${m.username} 様\n\nいつも HookupStickers をご利用いただきありがとうございます。\nご予約いただいていたショート動画の掲載順番が到来し、トップページでの掲載が開始されました。\n\n■ 動画タイトル：${m.title}\n■ 目標クリック数：${Number(m.limit || 1000).toLocaleString()} クリックまで\n■ 掲載開始日時：${m.startedDate}\n\n現在のクリック数や掲載状況は、下記の会員専用ページよりいつでもご確認いただけます。\n\n▼ 会員専用・掲載管理ページ\n${adPageUrl}\n\nHookupStickers 運営`
-                : `${m.username} 様\n\nいつも HookupStickers をご利用いただきありがとうございます。\n掲載中のショート動画が規定条件に達したため、掲載を終了いたしました。\n\n■ 動画タイトル：${m.title}\n■ 終了理由：${m.endedReason}\n■ 実績クリック数：${Number(m.clicks || 0).toLocaleString()} / ${Number(m.limit || 1000).toLocaleString()} クリック\n■ 掲載終了日時：${m.endedDate}\n\nこのたびはご利用いただき誠にありがとうございました。\n再度動画の掲載をご希望の際は、下記ページよりいつでも新規お申し込みいただけます。\n\n▼ ショート動画掲載・再申し込みページ\n${adPageUrl}\n\nHookupStickers 運営`;
-
-              await fetch("https" + "://api." + "resend.com" + "/emails", {
-                method: "POST",
-                headers: {
-                  "Authorization": `Bearer ${env.RESEND_API_KEY}`,
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  from: "HookupStickers <noreply@hookupstickers.com>",
-                  to: [m.email],
-                  subject: subject,
-                  text: text,
-                }),
-              }).catch(() => {});
-            }
-          }
-        } catch (e) {}
-      }
-      return res;
     }
 
 
