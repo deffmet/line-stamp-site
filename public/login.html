@@ -82,6 +82,16 @@
         <div class="cf-turnstile" data-sitekey="0x4AAAAAAGMV95IiTAxNXRVR" style="margin:10px 0;"></div>
         <div id="inline-auth-status" style="display:none;margin-bottom:12px;padding:12px;border-radius:8px;font-size:13px;font-weight:bold;line-height:1.5;"></div>
         <button type="button" id="submit-btn" onclick="handleAuth()">無料で登録する</button>
+        <div id="forgot-password-wrap" style="margin-top:12px;text-align:center;">
+          <a href="javascript:void(0)" onclick="toggleForgotBox()" style="font-size:12px;color:#e65100;text-decoration:underline;">パスワードをお忘れですか？（再設定メール送信）</a>
+          <div id="forgot-box" style="display:none;margin-top:10px;padding:12px;background:#fff8f0;border:1px solid #ffcc80;border-radius:10px;text-align:left;">
+            <div style="font-size:12px;font-weight:bold;color:#e65100;margin-bottom:6px;">🔑 パスワード再設定メールを送る</div>
+            <div style="font-size:11px;color:#666;margin-bottom:8px;">ご登録のメールアドレスを入力してください。10分間有効な再設定リンクをお送りします。</div>
+            <input type="email" id="forgot-email" placeholder="example@mail.com" style="width:100%;padding:9px;border:1px solid #d7ccc8;border-radius:6px;font-size:13px;box-sizing:border-box;margin-bottom:8px;">
+            <button type="button" id="forgot-btn" onclick="sendForgotMail()" style="width:100%;padding:9px;background:#e65100;color:#fff;border:none;border-radius:999px;font-size:13px;font-weight:bold;cursor:pointer;">再設定メールを送信する</button>
+            <div id="forgot-msg" style="display:none;margin-top:8px;font-size:12px;font-weight:bold;line-height:1.4;"></div>
+          </div>
+        </div>
 
     <div class="toggle-link" id="toggle-mode" onclick="toggleAuthMode()">すでにアカウントをお持ちの方はこちら（ログイン）</div>
   </div>
@@ -411,6 +421,47 @@
     }
     document.getElementById('auth-area').style.display = 'block';
   })();
+    function toggleForgotBox() {
+      var box = document.getElementById('forgot-box');
+      if (!box) return;
+      box.style.display = (box.style.display === 'none' || !box.style.display) ? 'block' : 'none';
+      var curEmail = document.getElementById('email');
+      var fEmail = document.getElementById('forgot-email');
+      if (curEmail && fEmail && curEmail.value && !fEmail.value) {
+        fEmail.value = curEmail.value.trim();
+      }
+    }
+
+    async function sendForgotMail() {
+      var fEmail = document.getElementById('forgot-email').value.trim();
+      var btn = document.getElementById('forgot-btn');
+      var msg = document.getElementById('forgot-msg');
+      function showF(txt, ok) {
+        msg.style.display = 'block';
+        msg.style.color = ok ? '#2e7d32' : '#c62828';
+        msg.textContent = txt;
+      }
+      if (!fEmail || fEmail.indexOf('@') === -1) {
+        return showF('正しいメールアドレスを入力してください。', false);
+      }
+      btn.disabled = true;
+      btn.textContent = '送信中...';
+      try {
+        var res = await fetch('/api/forgot-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: fEmail })
+        });
+        var data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '送信に失敗しました');
+        showF('📧 ' + data.message, true);
+      } catch (e) {
+        showF('⚠️ ' + (e.message || '送信エラーが発生しました'), false);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '再設定メールを送信する';
+      }
+    }
 
 </script>
 </body>
