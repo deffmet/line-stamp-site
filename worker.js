@@ -168,6 +168,28 @@ export class OnlineCounter {
       });
     }
 
+    // 3-9C. メール認証本登録会員のログイン照合API（POST /api/login）
+    if (request.method === "POST" && url.pathname === "/api/login") {
+      const body = await request.json().catch(() => ({}));
+      const cleanEmail = String(body.email || "").trim().toLowerCase();
+      const rawPass = String(body.password || "");
+      const storedUsers = (await this.state.storage.get("users")) || [];
+      const matched = storedUsers.find(
+        (u) => String(u.email || "").toLowerCase() === cleanEmail && u.password === rawPass
+      );
+      if (matched) {
+        return new Response(JSON.stringify({
+          ok: true,
+          user: { uid: matched.uid, username: matched.username, email: matched.email, role: matched.role }
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: false, notLocal: true }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    
     // 4. 管理者用：会員一覧の取得（GET /api/users）
     if (request.method === "GET" && url.pathname === "/api/users") {
       if (url.searchParams.get("key") !== ADMIN_KEY) {
