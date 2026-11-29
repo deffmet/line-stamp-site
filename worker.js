@@ -979,6 +979,41 @@ export default {
       }
       return saveRes;
     }
+    // ★動画審査通過時（payment_pending）のお支払い催促メール自動送信
+    if (request.method === "POST" && url.pathname === "/api/short-ads") {
+      const body = await request.json().catch(() => ({}));
+      const adRes = await stub.fetch(new Request(request.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }));
+      if (adRes.ok && body.action === "set_status" && body.status === "payment_pending" && body.key === ADMIN_KEY) {
+        try {
+          const listRes = await stub.fetch(new Request("https" + "://dummy/api/short-ads?key=" + encodeURIComponent(ADMIN_KEY)));
+          const allAds = await listRes.json().catch(() => []);
+          const target = Array.isArray(allAds) ? allAds.find((a) => String(a.id) === String(body.id)) : null;
+          if (target && target.email && env && env.RESEND_API_KEY) {
+            const feeYen = Math.round(Number(target.limit || 1000) * 0.1);
+            const adPageUrl = "https" + "://hookupstickers.com" + "/short_ad.html";
+            const payLink = target.stripeUrl || "";
+            await fetch("https" + "://api." + "resend.com" + "/emails", {
+              method: "POST",
+              headers: {
+                "Authorization": `Bearer ${env.RESEND_API_KEY}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                from: "HookupStickers <noreply@hookupstickers.com>",
+                to: [target.email],
+                subject: "【HookupStickers】ショート動画の審査を通過しました（お支払い手続きのご案内）",
+                text: `${target.username} 様\n\nいつも HookupStickers をご利用いただきありがとうございます。\nご申請いただいたショート動画の審査が完了し、承認されました。\n\n■ 動画タイトル：${target.title}\n■ プラン：上限 ${Number(target.limit || 1000).toLocaleString()}クリックまで（${feeYen.toLocaleString()}円・税込）\n■ 申請ID：${target.id}\n\n下記ページより決済を完了いただくと、自動的にトップページ掲載（または予約待ち）へ反映されます。\n\n▼ 会員専用・掲載管理ページ\n${adPageUrl}\n${payLink ? `\n▼ 直接お支払いリンク（Stripe）\n${payLink}?prefilled_email=${encodeURIComponent(target.email)}\n` : ""}\n※お支払いが完了するまで掲載は開始されませんのでご注意ください。\n\nHookupStickers 運営`,
+              }),
+            }).catch(() => {});
+          }
+        } catch (e) {}
+      }
+      return adRes;
+    }
 
 
        // ★会員登録・ログイン中継API（3重AIボット・攻撃防御付き）
