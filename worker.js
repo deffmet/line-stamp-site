@@ -1294,7 +1294,7 @@ export default {
       url.pathname === "/api/delete-user" ||
       url.pathname === "/api/video-tap" ||
       url.pathname === "/api/short-ads" ||
-      url.pathname === "/api/plan-requests" ||
+      (request.method === "GET" && url.pathname === "/api/plan-requests") ||
       url.pathname === "/api/stamp-url-logs" ||
       url.pathname.startsWith("/api/illusts")
     ) {
