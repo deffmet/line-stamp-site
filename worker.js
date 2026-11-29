@@ -1090,11 +1090,9 @@ export class OnlineCounter {
       this.broadcastCount();
     });
 
-    return new Response(null, { status: 101, webSocket: client });
-    }
-  
-   
+        return new Response(null, { status: 101, webSocket: client });
   }
+
   broadcastCount() {
     const count = this.sessions.size;
     for (const session of this.sessions) {
@@ -1108,6 +1106,7 @@ export class OnlineCounter {
 }
 
 export default {
+
   async fetch(request, env, ctx) {
 
     const url = new URL(request.url);
