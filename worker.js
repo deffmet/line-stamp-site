@@ -1172,6 +1172,22 @@ export default {
         message: "確認メールを送信しました！10分以内にメール内のリンクをクリックして登録を完了してください。"
       }), { headers: { "Content-Type": "application/json" } });
     }
+
+
+  // ★ユーザー名リアルタイム重複チェックAPI（GET /api/check-username）
+  if (request.method === "GET" && url.pathname === "/api/check-username") {
+    const checkName = String(url.searchParams.get("name") || "").trim().toLowerCase();
+    if (!checkName || !/^[a-zA-Z0-9ぁ-んァ-ヶ一-龠々ー]+$/.test(checkName)) {
+      return new Response(JSON.stringify({ available: false }), { headers: { "Content-Type": "application/json" } });
+    }
+    const uRes = await stub.fetch(new Request("https" + "://dummy/api/users?key=" + ADMIN_KEY));
+    const uList = await uRes.json().catch(() => []);
+    const exists = Array.isArray(uList) && uList.some((u) => String(u.username || "").toLowerCase() === checkName);
+    return new Response(JSON.stringify({ available: !exists }), { headers: { "Content-Type": "application/json" } });
+  }
+
+
+    
     // ★認証リンククリック時の完了ページ（/verify-email）
     if (url.pathname === "/verify-email") {
       const token = String(url.searchParams.get("token") || "").replace(/[^a-zA-Z0-9]/g, "");
