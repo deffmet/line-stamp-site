@@ -38,13 +38,15 @@
     </div>
     <h2 id="form-title">無料会員登録</h2>
 
-    <div class="form-group" id="username-group">
-      <label>ユーザー名（ニックネーム）</label>
-      <div style="position:relative;display:flex;align-items:center;">
-        <input type="text" id="username" placeholder="例：ねこクリエイター" oninput="checkUsernameRealtime()" style="padding-right:85px;">
-        <span id="username-status" style="position:absolute;right:10px;font-size:12px;font-weight:bold;pointer-events:none;"></span>
-      </div>
-    </div>
+        <div class="form-group" id="username-group">
+          <label>ユーザー名（ニックネーム）<span style="font-size:11px;color:#e65100;font-weight:normal;"> ※日本語・英数字のみ（記号不可）</span></label>
+          <div style="position:relative;display:flex;align-items:center;">
+            <input type="text" id="username" placeholder="例: ねこクリエイター" style="padding-right:90px;">
+            <span id="username-status" style="position:absolute;right:10px;font-size:12px;font-weight:bold;pointer-events:none;"></span>
+          </div>
+          <div style="font-size:11px;color:#777;margin-top:4px;">※2〜20文字の日本語・英数字のみ使用できます（@・.・,・_ などの記号やスペースは使えません）</div>
+        </div>
+
 
     <div class="form-group" id="role-group">
       <label>利用目的</label>
@@ -78,8 +80,9 @@
     </div>
 
         <div class="cf-turnstile" data-sitekey="0x4AAAAAAGMV95IiTAxNXRVR" style="margin:10px 0;"></div>
+        <div id="inline-auth-status" style="display:none;margin-bottom:12px;padding:12px;border-radius:8px;font-size:13px;font-weight:bold;line-height:1.5;"></div>
+        <button type="button" id="submit-btn" onclick="handleAuth()">無料で登録する</button>
 
-    <button type="button" id="submit-btn" onclick="handleAuth()">無料で登録する</button>
     <div class="toggle-link" id="toggle-mode" onclick="toggleAuthMode()">すでにアカウントをお持ちの方はこちら（ログイン）</div>
   </div>
 
@@ -185,76 +188,167 @@
   }
 
     async function handleAuth() {
-    var btn = document.getElementById('submit-btn');
-    var email = document.getElementById('email').value.trim();
-    var password = document.getElementById('password').value;
-    var passwordConfirm = document.getElementById('password-confirm').value;
-    var username = document.getElementById('username').value.trim();
-    var role = document.getElementById('user-role').value;
-    var trapEl = document.getElementById('website_url');
-    var trap = trapEl ? trapEl.value : '';
-    var turnstileInput = document.querySelector('[name="cf-turnstile-response"]');
-    var cfToken = turnstileInput ? turnstileInput.value : '';
+      var btn = document.getElementById('submit-btn');
+      var email = document.getElementById('email').value.trim();
+      var password = document.getElementById('password').value;
+      var passwordConfirm = document.getElementById('password-confirm').value;
+      var username = document.getElementById('username').value.trim();
+      var role = document.getElementById('user-role').value;
+      var trapEl = document.getElementById('website_url');
+      var trap = trapEl ? trapEl.value : '';
+      var turnstileInput = document.querySelector('[name="cf-turnstile-response"]');
+      var cfToken = turnstileInput ? turnstileInput.value : '';
 
-    if (!email || !password) return showMessage('メールアドレスとパスワードを入力してください。', true);
+      function showAuthStatus(msg, isError) {
+        if (typeof showMessage === 'function') showMessage(msg, isError);
+        var inlineBox = document.getElementById('inline-auth-status');
+        if (inlineBox) {
+          inlineBox.style.display = 'block';
+          inlineBox.style.background = isError ? '#ffebee' : '#e8f5e9';
+          inlineBox.style.color = isError ? '#c62828' : '#2e7d32';
+          inlineBox.style.border = isError ? '1px solid #ef9a9a' : '1px solid #a5d6a7';
+          inlineBox.textContent = msg;
+        }
+      }
 
-    if (isRegisterMode) {
-      if (!username) return showMessage('ユーザー名を入力してください。', true);
-      if (password !== passwordConfirm) return showMessage('確認用パスワードが一致していません。', true);
-      var agreeBox = document.getElementById('agree-terms');
-      if (!agreeBox || !agreeBox.checked) {
-        return showMessage('新規登録するには利用規約・プライバシーポリシーへの同意が必要です。', true);
+      if (!email || !password) return showAuthStatus('メールアドレスとパスワードを入力してください。', true);
+
+      if (isRegisterMode) {
+        if (!username) return showAuthStatus('ユーザー名を入力してください。', true);
+        if (username.length < 2 || username.length > 20 || !/^[a-zA-Z0-9ぁ-んァ-ヶ一-龠々ー]+$/.test(username)) {
+          return showAuthStatus('ユーザー名は2〜20文字の日本語・英数字のみ使用できます（@・.・,・_ などの記号やスペースは使えません）。', true);
+        }
+        if (password !== passwordConfirm) return showAuthStatus('確認用パスワードが一致していません。', true);
+        var agreeBox = document.getElementById('agree-terms');
+        if (!agreeBox || !agreeBox.checked) {
+          return showAuthStatus('新規登録するには利用規約・プライバシーポリシーへの同意が必要です。', true);
+        }
+      }
+
+      btn.disabled = true;
+      btn.textContent = isRegisterMode ? '確認メール送信中...' : 'ログイン中...';
+
+      try {
+        if (isRegisterMode) {
+          var regRes = await fetch('/api/register', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: email,
+              password: password,
+              username: username,
+              role: role,
+              trap: trap,
+              cfToken: cfToken
+            })
+          });
+          var regData = await regRes.json();
+          if (!regRes.ok || !regData.ok) {
+            throw new Error(regData.error || '仮登録に失敗しました');
+          }
+          showAuthStatus('📧 確認メールを送信しました！10分以内にメール内のリンクをクリックして登録を完了してください。', false);
+          return;
+        }
+
+        // メール認証本登録済み会員の照合（該当すれば即ログイン、なければ従来の /api/auth へ）
+        var localRes = await fetch('/api/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: email, password: password })
+        });
+        if (localRes.ok) {
+          var localData = await localRes.json();
+          if (localData && localData.ok && localData.user) {
+            localStorage.setItem('site_user', JSON.stringify(localData.user));
+            renderMypage(localData.user);
+            showAuthStatus('ログインしました！', false);
+            return;
+          }
+        }
+
+        var res = await fetch('/api/auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'login',
+            email: email,
+            password: password,
+            username: username,
+            role: role,
+            trap: trap,
+            cfToken: cfToken
+          })
+        });
+        var data = await res.json();
+
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || 'ログインに失敗しました');
+        }
+
+        localStorage.setItem('site_user', JSON.stringify(data.user));
+        renderMypage(data.user);
+        showAuthStatus('ログインしました！', false);
+      } catch (e) {
+        var errText = e.message || '';
+        if (errText.indexOf('EMAIL_EXISTS') !== -1) {
+          errText = 'このメールアドレスは既に登録されています。';
+        } else if (errText.indexOf('WEAK_PASSWORD') !== -1) {
+          errText = 'パスワードは6文字以上で入力してください。';
+        } else if (errText.indexOf('INVALID_EMAIL') !== -1) {
+          errText = 'メールアドレスの形式が正しくありません。';
+        } else if (errText.indexOf('INVALID_LOGIN_CREDENTIALS') !== -1 || errText.indexOf('INVALID_PASSWORD') !== -1 || errText.indexOf('EMAIL_NOT_FOUND') !== -1) {
+          errText = 'メールアドレスまたはパスワードが間違っています。';
+        } else if (errText.indexOf('TOO_MANY_ATTEMPTS') !== -1) {
+          errText = '試行回数が上限に達しました。しばらく時間を置いてからお試しください。';
+        } else {
+          errText = 'エラー：' + errText;
+        }
+        showAuthStatus(errText, true);
+        if (window.turnstile) window.turnstile.reset();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = isRegisterMode ? '無料で登録する' : 'ログインする';
       }
     }
 
-    btn.disabled = true;
-    btn.textContent = 'セキュリティ確認中...';
-
-    try {
-      var res = await fetch('/api/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: isRegisterMode ? 'register' : 'login',
-          email: email,
-          password: password,
-          username: username,
-          role: role,
-          trap: trap,
-          cfToken: cfToken
-        })
-      });
-      var data = await res.json();
-
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || '認証に失敗しました');
+    // ★ユーザー名入力欄のリアルタイム記号・重複チェック
+    (function() {
+      var uInput = document.getElementById('username');
+      var timer = null;
+      if (uInput) {
+        uInput.addEventListener('input', function() {
+          var val = uInput.value.trim();
+          var st = document.getElementById('username-status');
+          if (!st) return;
+          if (!val) { st.textContent = ''; return; }
+          if (val.length < 2 || val.length > 20 || !/^[a-zA-Z0-9ぁ-んァ-ヶ一-龠々ー]+$/.test(val)) {
+            st.textContent = '❌ 記号不可';
+            st.style.color = '#d32f2f';
+            return;
+          }
+          st.textContent = '⏳ 確認中...';
+          st.style.color = '#888';
+          clearTimeout(timer);
+          timer = setTimeout(async function() {
+            try {
+              var r = await fetch('/api/check-username?name=' + encodeURIComponent(val));
+              var d = await r.json();
+              if (uInput.value.trim() !== val) return;
+              if (d && d.available) {
+                st.textContent = '✅ 使用可';
+                st.style.color = '#2e7d32';
+              } else {
+                st.textContent = '❌ 使用済み';
+                st.style.color = '#d32f2f';
+              }
+            } catch (e) {
+              st.textContent = '';
+            }
+          }, 300);
+        });
       }
+    })();
 
-      localStorage.setItem('site_user', JSON.stringify(data.user));
-      renderMypage(data.user);
-      showMessage(isRegisterMode ? '会員登録が完了しました！' : 'ログインしました！', false);
-       } catch (e) {
-      var errText = e.message || '';
-      if (errText.indexOf('EMAIL_EXISTS') !== -1) {
-        errText = 'このメールアドレスは既に登録されています。';
-      } else if (errText.indexOf('WEAK_PASSWORD') !== -1) {
-        errText = 'パスワードは6文字以上で入力してください。';
-      } else if (errText.indexOf('INVALID_EMAIL') !== -1) {
-        errText = 'メールアドレスの形式が正しくありません。';
-      } else if (errText.indexOf('INVALID_LOGIN_CREDENTIALS') !== -1 || errText.indexOf('INVALID_PASSWORD') !== -1 || errText.indexOf('EMAIL_NOT_FOUND') !== -1) {
-        errText = 'メールアドレスまたはパスワードが間違っています。';
-      } else if (errText.indexOf('TOO_MANY_ATTEMPTS') !== -1) {
-        errText = '試行回数が上限に達しました。しばらく時間をおいてからお試しください。';
-      } else {
-        errText = 'エラー: ' + errText;
-      }
-      showMessage(errText, true);
-      if (window.turnstile) window.turnstile.reset();
-    } finally {
-      btn.disabled = false;
-      btn.textContent = isRegisterMode ? '無料で登録する' : 'ログインする';
-    }
-  }
 
   async function handleUpdateRole() {
     var saved = localStorage.getItem('site_user');
